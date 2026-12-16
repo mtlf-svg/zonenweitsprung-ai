@@ -1,6 +1,3 @@
-# Security Policy
-
-## Supported Versions
 
 # Security Policy
 
