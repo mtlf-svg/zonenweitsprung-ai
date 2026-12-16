@@ -1,0 +1,25 @@
+const { chromium } = require('playwright'); const path = require('path');
+(async () => {
+  const S = process.argv[2], file = process.argv[3], tag = process.argv[4] || 'v';
+  const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const pg = await ctx.newPage(); const errs = [];
+  pg.on('console', m => { if ((m.type() === 'error' || m.type() === 'warning') && !/ERR_TUNNEL|fonts\.g/.test(m.text())) errs.push(m.type() + ': ' + m.text()); });
+  pg.on('pageerror', e => errs.push('PAGEERROR: ' + e.message + '\n' + (e.stack || '').split('\n').slice(0, 5).join('\n')));
+  await pg.goto('file://' + path.resolve(__dirname, '../dist/standalone.html')); await pg.waitForTimeout(400);
+  const t0 = Date.now();
+  await pg.setInputFiles('#filePick', file);
+  await pg.waitForSelector('#calPanel:not([hidden])', { timeout: 120000 });
+  await pg.waitForTimeout(500);
+  console.log('Kalibrierung nach', Date.now() - t0, 'ms |', await pg.textContent('#calMsg'));
+  await pg.screenshot({ path: `${S}/uv_${tag}_calib.png` });
+  await pg.click('#btnGo'); await pg.waitForSelector('#anPanel:not([hidden])'); await pg.waitForTimeout(2500); console.log('Videodatei: Fenster', await pg.isVisible('#pip'), '| Titel', await pg.textContent('#pipTitle'), '| Fuss', await pg.textContent('#pipFoot'), '| Canvas', await pg.evaluate(() => { const c = document.getElementById('pipCv'); const d = c.getContext('2d').getImageData(0,0,c.width,c.height).data; let s=0; for (let i=0;i<d.length;i+=64) s+=d[i]; return [c.width,c.height,Math.round(s/(d.length/64))]; }));
+  await pg.waitForSelector('#resCard:not([hidden])', { timeout: 600000 });
+  console.log('Ergebnis nach', Date.now() - t0, 'ms');
+  await pg.waitForTimeout(600);
+  console.log('dist:', (await pg.textContent('#resDist')).trim(), '| u:', (await pg.textContent('#resU')).trim(), '| verdict:', (await pg.textContent('#resVerdict')).replace(/\s+/g, ' ').slice(0, 160));
+  console.log('notes:', (await pg.textContent('#resNotes')).replace(/\s+/g, ' ').slice(0, 400));
+  await pg.screenshot({ path: `${S}/uv_${tag}_result.png`, fullPage: true });
+  console.log('errors:', JSON.stringify(errs));
+  await b.close();
+})().catch(e => { console.error('FAIL', e.message); process.exit(1); });

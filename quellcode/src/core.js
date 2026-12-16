@@ -1,0 +1,1125 @@
+/* Zonenweitsprung-Messkern: Geometrie, Sprung-Tracking, Abdruck-Erkennung, Unsicherheit.
+   Reines JavaScript ohne Abhängigkeiten. Läuft im Browser und in Node. */
+(function (root) {
+'use strict';
+const ZW = root.ZW || (root.ZW = {});
+
+/* ------------------------------------------------------------------ Utils */
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+function median(arr) {
+  const n = arr.length; if (!n) return NaN;
+  const a = Float64Array.from(arr).sort();
+  return n & 1 ? a[(n - 1) >> 1] : 0.5 * (a[n / 2 - 1] + a[n / 2]);
+}
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function gauss(rng) {
+  let u = 0; while (u === 0) u = rng();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rng());
+}
+function bilin(src, w, h, x, y) {
+  x = clamp(x, 0, w - 1.001); y = clamp(y, 0, h - 1.001);
+  const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, o = y0 * w + x0;
+  return (src[o] * (1 - fx) + src[o + 1] * fx) * (1 - fy) + (src[o + w] * (1 - fx) + src[o + w + 1] * fx) * fy;
+}
+
+/* ---------------------------------------------------------- Lineare Algebra */
+function solveLinear(A, b) {
+  const n = b.length;
+  for (let i = 0; i < n; i++) {
+    let p = i, m = Math.abs(A[i][i]);
+    for (let r = i + 1; r < n; r++) { const v = Math.abs(A[r][i]); if (v > m) { m = v; p = r; } }
+    if (m < 1e-12) return null;
+    if (p !== i) { const t = A[i]; A[i] = A[p]; A[p] = t; const tb = b[i]; b[i] = b[p]; b[p] = tb; }
+    for (let r = i + 1; r < n; r++) {
+      const f = A[r][i] / A[i][i]; if (f === 0) continue;
+      for (let c = i; c < n; c++) A[r][c] -= f * A[i][c];
+      b[r] -= f * b[i];
+    }
+  }
+  const x = new Array(n);
+  for (let i = n - 1; i >= 0; i--) {
+    let s = b[i]; for (let c = i + 1; c < n; c++) s -= A[i][c] * x[c];
+    x[i] = s / A[i][i];
+  }
+  return x;
+}
+function mul3(A, B) {
+  const C = new Float64Array(9);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+    C[i * 3 + j] = A[i * 3] * B[j] + A[i * 3 + 1] * B[3 + j] + A[i * 3 + 2] * B[6 + j];
+  }
+  return C;
+}
+function inv3(M) {
+  const [a, b, c, d, e, f, g, h, i] = M;
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  if (Math.abs(det) < 1e-18) return null;
+  const id = 1 / det;
+  return Float64Array.from([A * id, -(b * i - c * h) * id, (b * f - c * e) * id,
+    B * id, (a * i - c * g) * id, -(a * f - c * d) * id,
+    C * id, -(a * h - b * g) * id, (a * e - b * d) * id]);
+}
+function applyH(H, x, y) {
+  const w = H[6] * x + H[7] * y + H[8];
+  return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w, w];
+}
+function normT(pts) {
+  let cx = 0, cy = 0; const n = pts.length;
+  for (const p of pts) { cx += p[0]; cy += p[1]; }
+  cx /= n; cy /= n;
+  let d = 0; for (const p of pts) d += Math.hypot(p[0] - cx, p[1] - cy);
+  d /= n; const s = d > 0 ? Math.SQRT2 / d : 1;
+  return Float64Array.from([s, 0, -s * cx, 0, s, -s * cy, 0, 0, 1]);
+}
+/* Homographie src -> dst (Kleinste Quadrate, >= 4 Punkte, normalisiert). */
+function fitHomography(src, dst) {
+  const n = src.length; if (n < 4 || dst.length !== n) return null;
+  const Ts = normT(src), Td = normT(dst);
+  const S = src.map(p => [Ts[0] * p[0] + Ts[2], Ts[4] * p[1] + Ts[5]]);
+  const D = dst.map(p => [Td[0] * p[0] + Td[2], Td[4] * p[1] + Td[5]]);
+  const ATA = Array.from({ length: 8 }, () => new Array(8).fill(0));
+  const ATb = new Array(8).fill(0);
+  const acc = (row, rhs) => {
+    for (let i = 0; i < 8; i++) { ATb[i] += row[i] * rhs; for (let j = 0; j < 8; j++) ATA[i][j] += row[i] * row[j]; }
+  };
+  for (let k = 0; k < n; k++) {
+    const [x, y] = S[k], [u, v] = D[k];
+    acc([x, y, 1, 0, 0, 0, -u * x, -u * y], u);
+    acc([0, 0, 0, x, y, 1, -v * x, -v * y], v);
+  }
+  const h = solveLinear(ATA, ATb); if (!h) return null;
+  const Hn = Float64Array.from([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1]);
+  const Tdi = inv3(Td); if (!Tdi) return null;
+  const H = mul3(Tdi, mul3(Hn, Ts));
+  if (Math.abs(H[8]) > 1e-14) for (let i = 0; i < 9; i++) H[i] /= H[8];
+  return H;
+}
+
+/* ------------------------------------------------------------ Kalibrierung */
+/* imgPts: Bildpunkte in Pixeln (Analyseauflösung), worldPts: [X,Y] in Metern. */
+function makeCalibration(imgPts, worldPts, w, h, extra) {
+  const H = fitHomography(imgPts, worldPts); if (!H) return null;
+  const Hi = inv3(H); if (!Hi) return null;
+  { // Vorzeichen so wählen, dass die Kalibrierpunkte vor der Kamera liegen (w > 0)
+    const w0 = Hi[6] * worldPts[0][0] + Hi[7] * worldPts[0][1] + Hi[8];
+    if (w0 < 0) for (let i = 0; i < 9; i++) Hi[i] = -Hi[i];
+  }
+  const resid = imgPts.map((p, k) => {
+    const q = applyH(Hi, worldPts[k][0], worldPts[k][1]);
+    return Math.hypot(q[0] - p[0], q[1] - p[1]);
+  });
+  const n = resid.length;
+  const rms = imgPts.length > 4 ? Math.sqrt(resid.reduce((s, r) => s + r * r, 0) / n) : 0;
+  return Object.assign({
+    H, Hi, imgPts: imgPts.map(p => p.slice()), worldPts: worldPts.map(p => p.slice()), w, h,
+    residPx: resid, rmsPx: rms, overdetermined: n > 4, clickSigmaPx: 1.2, xLine: 0, cov8: null, sigSys: 0.35
+  }, extra || {});
+}
+function imgToWorld(cal, x, y) { const q = applyH(cal.H, x, y); return [q[0], q[1]]; }
+function worldToImg(cal, X, Y) { const q = applyH(cal.Hi, X, Y); return [q[0], q[1]]; }
+/* Meter pro Pixel (X- und Y-Richtung der Welt je Bildachse) an einer Bildposition. */
+function localScale(cal, x, y) {
+  const a = imgToWorld(cal, x - 0.5, y), b = imgToWorld(cal, x + 0.5, y);
+  const c = imgToWorld(cal, x, y - 0.5), d = imgToWorld(cal, x, y + 0.5);
+  return { dXdx: b[0] - a[0], dYdx: b[1] - a[1], dXdy: d[0] - c[0], dYdy: d[1] - c[1] };
+}
+function cholesky(A) {
+  const n = A.length, Lm = Array.from({ length: n }, () => new Array(n).fill(0));
+  for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
+    let sum = A[i][j]; for (let k = 0; k < j; k++) sum -= Lm[i][k] * Lm[j][k];
+    if (i === j) { if (sum <= 1e-12) sum = 1e-12; Lm[i][j] = Math.sqrt(sum); } else Lm[i][j] = sum / Lm[j][j];
+  }
+  return Lm;
+}
+/* Monte-Carlo: Streuung der Weltposition durch Unsicherheit der Kalibrierung.
+   Mit cal.cov8 (aus der Linienanpassung, 8 Ecken-Koordinaten) plus systematischem Anteil cal.sigSys, sonst unabhängige Klickfehler. */
+function mcUncertainty(cal, queries, sigmaPx, n, seed) {
+  const rng = mulberry32(seed || 12345); n = n || 150;
+  const sx = queries.map(() => []), sy = queries.map(() => []);
+  let Lc = null;
+  if (cal.cov8 && cal.imgPts.length === 4) {
+    const sys = (cal.sigSys || 0.35) ** 2, C = cal.cov8.map((r, i) => r.map((v, j) => v + (i === j ? sys : 0)));
+    Lc = cholesky(C);
+  }
+  for (let t = 0; t < n; t++) {
+    let pts;
+    if (Lc) {
+      const z = []; for (let i = 0; i < 8; i++) z.push(gauss(rng));
+      pts = cal.imgPts.map((p, k) => { let dx = 0, dy = 0; for (let j = 0; j <= 2 * k; j++) dx += Lc[2 * k][j] * z[j]; for (let j = 0; j <= 2 * k + 1; j++) dy += Lc[2 * k + 1][j] * z[j]; return [p[0] + dx, p[1] + dy]; });
+    } else pts = cal.imgPts.map((p, k) => { const sg = Array.isArray(sigmaPx) ? sigmaPx[k] : sigmaPx; return [p[0] + gauss(rng) * sg, p[1] + gauss(rng) * sg]; });
+    const H = fitHomography(pts, cal.worldPts); if (!H) continue;
+    queries.forEach((q, k) => { const r = applyH(H, q[0], q[1]); sx[k].push(r[0]); sy[k].push(r[1]); });
+  }
+  const sd = a => { if (a.length < 5) return NaN; const m = a.reduce((s, v) => s + v, 0) / a.length; return Math.sqrt(a.reduce((s, v) => s + (v - m) * (v - m), 0) / (a.length - 1)); };
+  return queries.map((_, k) => ({ sx: sd(sx[k]), sy: sd(sy[k]) }));
+}
+/* Kennzahlen für die Kalibrierungsanzeige. */
+function calibrationReport(cal) {
+  const xs = cal.worldPts.map(p => p[0]), ys = cal.worldPts.map(p => p[1]);
+  const xmin = Math.min(...xs), xmax = Math.max(...xs), ymid = 0.5 * (Math.min(...ys) + Math.max(...ys));
+  const probes = [];
+  for (const f of [0.25, 0.5, 0.75, 1.0]) probes.push([xmin + f * (xmax - xmin), ymid]);
+  const imgQ = probes.map(p => worldToImg(cal, p[0], p[1]));
+  const mc = mcUncertainty(cal, imgQ, cal.clickSigmaPx, 150, 7);
+  const sc = localScale(cal, imgQ[1][0], imgQ[1][1]);
+  return {
+    rmsPx: cal.rmsPx, overdetermined: cal.overdetermined,
+    cmPerPx: Math.hypot(sc.dXdx, sc.dYdx) * 100,
+    u95: probes.map((p, k) => ({ X: p[0], u95cm: 2 * mc[k].sx * 100 }))
+  };
+}
+
+/* ------------------------------------------------------ Bild-Grundoperationen */
+function boxBlur(src, w, h, r, dst, tmp) {
+  const inv = 1 / (2 * r + 1);
+  for (let y = 0; y < h; y++) {
+    const o = y * w; let s = 0;
+    for (let k = -r; k <= r; k++) s += src[o + clamp(k, 0, w - 1)];
+    for (let x = 0; x < w; x++) {
+      tmp[o + x] = s * inv;
+      s += src[o + clamp(x + r + 1, 0, w - 1)] - src[o + clamp(x - r, 0, w - 1)];
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let s = 0;
+    for (let k = -r; k <= r; k++) s += tmp[clamp(k, 0, h - 1) * w + x];
+    for (let y = 0; y < h; y++) {
+      dst[y * w + x] = s * inv;
+      s += tmp[clamp(y + r + 1, 0, h - 1) * w + x] - tmp[clamp(y - r, 0, h - 1) * w + x];
+    }
+  }
+  return dst;
+}
+function erode3(m, w, h, out) {
+  out.fill(0);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const o = y * w + x;
+    if (m[o] && m[o - 1] && m[o + 1] && m[o - w] && m[o + w] && m[o - w - 1] && m[o - w + 1] && m[o + w - 1] && m[o + w + 1]) out[o] = 1;
+  }
+  return out;
+}
+function dilate3(m, w, h, out) {
+  out.fill(0);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = y * w + x;
+    if (m[o]) {
+      for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx >= 0 && xx < w) out[yy * w + xx] = 1; } }
+    }
+  }
+  return out;
+}
+function labelCC(mask, w, h, conn8) {
+  const lab = new Int32Array(w * h), parent = [0]; let next = 1;
+  const find = a => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+  const uni = (a, b) => { a = find(a); b = find(b); if (a !== b) { if (a < b) parent[b] = a; else parent[a] = b; } };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = y * w + x; if (!mask[o]) continue;
+    let l = 0;
+    const tryN = nl => { if (nl > 0) { if (l === 0) l = nl; else if (nl !== l) uni(l, nl); } };
+    if (x > 0) tryN(lab[o - 1]);
+    if (y > 0) { tryN(lab[o - w]); if (conn8) { if (x > 0) tryN(lab[o - w - 1]); if (x < w - 1) tryN(lab[o - w + 1]); } }
+    if (l === 0) { l = next++; parent[l] = l; }
+    lab[o] = l;
+  }
+  const map = new Int32Array(next); let cnt = 0;
+  for (let a = 1; a < next; a++) if (find(a) === a) map[a] = ++cnt;
+  for (let a = 1; a < next; a++) map[a] = map[find(a)];
+  const area = new Int32Array(cnt + 1), x0 = new Int32Array(cnt + 1).fill(1 << 30), y0 = new Int32Array(cnt + 1).fill(1 << 30),
+    x1 = new Int32Array(cnt + 1).fill(-1), y1 = new Int32Array(cnt + 1).fill(-1), sx = new Float64Array(cnt + 1), sy = new Float64Array(cnt + 1);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = y * w + x; const l = lab[o]; if (!l) continue;
+    const c = map[l]; lab[o] = c; area[c]++; sx[c] += x; sy[c] += y;
+    if (x < x0[c]) x0[c] = x; if (x > x1[c]) x1[c] = x; if (y < y0[c]) y0[c] = y; if (y > y1[c]) y1[c] = y;
+  }
+  return { labels: lab, count: cnt, area, x0, y0, x1, y1, sx, sy };
+}
+
+/* ------------------------------------------------- Patch-Tracking (Kamerawackler) */
+function extractPatches(Y, w, h, pts, half) {
+  half = half || 14;
+  return pts.map(p => {
+    const cx = Math.round(p[0]), cy = Math.round(p[1]), s = 2 * half + 1, out = new Float32Array(s * s);
+    for (let j = 0; j < s; j++) for (let i = 0; i < s; i++) {
+      out[j * s + i] = Y[clamp(cy - half + j, 0, h - 1) * w + clamp(cx - half + i, 0, w - 1)];
+    }
+    return { cx, cy, half, data: out };
+  });
+}
+function nccAt(tpl, half, Y, w, h, cx, cy) {
+  const s = 2 * half + 1; let sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0; const n = s * s;
+  for (let j = 0; j < s; j++) {
+    const yy = clamp(cy - half + j, 0, h - 1) * w;
+    for (let i = 0; i < s; i++) {
+      const a = tpl[j * s + i], b = Y[yy + clamp(cx - half + i, 0, w - 1)];
+      sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b;
+    }
+  }
+  const va = saa - sa * sa / n, vb = sbb - sb * sb / n;
+  if (va < 1e-6 || vb < 1e-6) return -1;
+  return (sab - sa * sb / n) / Math.sqrt(va * vb);
+}
+/* Verschiebung (dx,dy) jedes Patches im Bild Y finden. */
+function trackPatches(patches, Y, w, h, search) {
+  search = search || 12;
+  return patches.map(pt => {
+    const half = pt.half, s = 2 * half + 1;
+    let mean = 0, v = 0; for (let k = 0; k < pt.data.length; k++) mean += pt.data[k]; mean /= pt.data.length;
+    for (let k = 0; k < pt.data.length; k++) v += (pt.data[k] - mean) * (pt.data[k] - mean);
+    if (Math.sqrt(v / pt.data.length) < 4) return { ok: false, reason: 'flat' };
+    const S = 2 * search + 1, grid = new Float32Array(S * S); let best = -2, bi = 0, bj = 0;
+    for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+      const c = nccAt(pt.data, half, Y, w, h, pt.cx + i - search, pt.cy + j - search);
+      grid[j * S + i] = c; if (c > best) { best = c; bi = i; bj = j; }
+    }
+    if (best < 0.75) return { ok: false, reason: 'ncc', ncc: best };
+    let second = -2;
+    for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+      if (Math.abs(i - bi) <= 2 && Math.abs(j - bj) <= 2) continue;
+      if (grid[j * S + i] > second) second = grid[j * S + i];
+    }
+    if (second > best - 0.04) return { ok: false, reason: 'ambiguous', ncc: best };
+    const sub = (m, c, p) => { const d = m - 2 * c + p; return Math.abs(d) < 1e-9 ? 0 : clamp(0.5 * (m - p) / d, -0.5, 0.5); };
+    const g = (i, j) => grid[clamp(j, 0, S - 1) * S + clamp(i, 0, S - 1)];
+    const fx = sub(g(bi - 1, bj), g(bi, bj), g(bi + 1, bj)), fy = sub(g(bi, bj - 1), g(bi, bj), g(bi, bj + 1));
+    return { ok: true, dx: bi - search + fx, dy: bj - search + fy, ncc: best };
+  });
+}
+function summarizeShift(res) {
+  const ok = res.filter(r => r.ok);
+  if (!ok.length) return { n: 0, dx: 0, dy: 0, spread: 0 };
+  const dx = median(ok.map(r => r.dx)), dy = median(ok.map(r => r.dy));
+  const spread = Math.max(...ok.map(r => Math.hypot(r.dx - dx, r.dy - dy)));
+  return { n: ok.length, dx, dy, spread };
+}
+
+/* ------------------------------------------------------------ Sprung-Ereignisse */
+/* Läuferspur als Gerade im Bild (Füße am Boden). Flugphase = Abhebung von dieser Geraden. */
+function laneBaseline(xs, ys, personH) {
+  const n = xs.length; if (n < 8) return null;
+  let xmin = 1e9, xmax = -1e9; for (const x of xs) { if (x < xmin) xmin = x; if (x > xmax) xmax = x; }
+  const span = xmax - xmin; if (span < 8) return null;
+  const rng = mulberry32(7), tol = 0.04 * personH; let best = null;
+  for (let it = 0; it < 240; it++) {
+    const i = (rng() * n) | 0, j = (rng() * n) | 0; if (Math.abs(xs[i] - xs[j]) < 0.15 * span) continue;
+    const b = (ys[j] - ys[i]) / (xs[j] - xs[i]), a = ys[i] - b * xs[i]; if (Math.abs(b) > 1.6) continue;
+    let c = 0; for (let k = 0; k < n; k++) if (Math.abs(ys[k] - (a + b * xs[k])) < tol) c++;
+    if (!best || c > best.c) best = { a, b, c };
+  }
+  if (!best) return null;
+  let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (let k = 0; k < n; k++) if (Math.abs(ys[k] - (best.a + best.b * xs[k])) < 1.5 * tol) { sw++; sx += xs[k]; sy += ys[k]; sxx += xs[k] * xs[k]; sxy += xs[k] * ys[k]; }
+  const den = sw * sxx - sx * sx; if (sw < 6 || Math.abs(den) < 1e-9) return best;
+  const bb = (sw * sxy - sx * sy) / den; return { a: (sy - bb * sx) / sw, b: bb, c: best.c };
+}
+function flightsFromElev(e, n, personH, peakFrac) {
+  const thrOn = 0.07 * personH, thrPeak = (peakFrac || 0.14) * personH, list = [];
+  for (let k = 0; k < n;) {
+    if (e[k] > thrOn) {
+      let j = k, peak = 0, pk = k;
+      while (j < n && e[j] > thrOn) { if (e[j] > peak) { peak = e[j]; pk = j; } j++; }
+      if (peak >= thrPeak && j - k >= 3) list.push({ s: k, e: j - 1, peak, pk });
+      k = j;
+    } else k++;
+  }
+  return list;
+}
+/* Zweites Merkmal: der Läufer kommt nach schneller Annäherung abrupt zum Stehen (Landung im Sand).
+   Unabhängig von der Kamerahöhe, in der die Abhebung der Füße im Bild nur klein ist. */
+function stopEvent(xb, idx, fps, personH) {
+  const n = xb.length; if (n < 8) return null;
+  const sp = new Float64Array(n), sm = new Float64Array(n);
+  for (let k = 0; k < n; k++) { const a = Math.max(0, k - 2), b = Math.min(n - 1, k + 2); sp[k] = Math.abs(xb[b] - xb[a]) / Math.max(1, idx[b] - idx[a]); }
+  for (let k = 0; k < n; k++) { const t = []; for (let j = Math.max(0, k - 2); j <= Math.min(n - 1, k + 2); j++) t.push(sp[j]); t.sort((x, y) => x - y); sm[k] = t[t.length >> 1]; }
+  let kp = 0; for (let k = 1; k < n; k++) if (sm[k] > sm[kp]) kp = k;
+  const vp = sm[kp]; if (vp < 0.6 * personH / fps) return null;
+  const need = Math.max(3, Math.round(0.2 * fps));
+  for (let k = kp; k < n; k++) {
+    if (sm[k] >= 0.25 * vp) continue;
+    let ok = true, last = Math.min(n, k + need); if (n - k < 2) ok = false;
+    for (let j = k; j < last; j++) if (sm[j] > 0.35 * vp) { ok = false; break; }
+    if (ok) return { k, kLand: Math.max(kp, k - 2), kp, vp };
+  }
+  return null;
+}
+/* tr: Liste {present,y1,footX,...} je Frame. Liefert Absprung/Scheitel/Landung als Track-Indizes. */
+function detectEvents(tr, fps, personH) {
+  const idx = []; for (let i = 0; i < tr.length; i++) if (tr[i].present) idx.push(i);
+  const n = idx.length; if (n < 6) return null;
+  const yb = new Float64Array(n), xb = new Float64Array(n);
+  for (let k = 0; k < n; k++) { yb[k] = tr[idx[k]].y1; xb[k] = tr[idx[k]].footX; }
+  const ys = new Float64Array(n);
+  for (let k = 0; k < n; k++) {
+    const a = yb[Math.max(0, k - 1)], b = yb[k], c = yb[Math.min(n - 1, k + 1)];
+    ys[k] = a + b + c - Math.max(a, b, c) - Math.min(a, b, c);
+  }
+  // A: Abhebung gegenüber lokalem Maximum links und rechts
+  const W = Math.max(6, Math.round(0.7 * fps)), eA = new Float64Array(n);
+  for (let k = 0; k < n; k++) {
+    let l = -1e9, r = -1e9;
+    for (let j = Math.max(0, k - W); j <= k; j++) if (ys[j] > l) l = ys[j];
+    for (let j = k; j <= Math.min(n - 1, k + W); j++) if (ys[j] > r) r = ys[j];
+    eA[k] = Math.min(l, r) - ys[k];
+  }
+  // B: Abhebung gegenüber der Läuferspur (Gerade im Bild), unabhängig von Kamerarichtung
+  const ln = laneBaseline(Array.from(xb), Array.from(ys), personH), eB = new Float64Array(n);
+  if (ln) for (let k = 0; k < n; k++) eB[k] = (ln.a + ln.b * xb[k]) - ys[k];
+  const landOf = (f, e) => { let kl = f.e + 1; for (let k = f.pk; k < n; k++) if (e[k] <= 0.035 * personH) { kl = k; break; } return Math.min(kl, n - 1); };
+  const LA = flightsFromElev(eA, n, personH, 0.08).map(f => Object.assign(f, { which: 'A', kl: landOf(f, eA) }));
+  const LB = ln ? flightsFromElev(eB, n, personH, 0.08).map(f => Object.assign(f, { which: 'B', kl: landOf(f, eB) })) : [];
+  const all = LA.concat(LB), st = stopEvent(xb, idx, fps, personH), thrStrong = 0.14 * personH;
+  // Flüge nach dem Stehenbleiben können nicht der Sprung sein (Aufstehen, Weggehen, Geisterbild des Abdrucks)
+  const cand = st ? all.filter(f => f.s <= st.k) : all.filter(f => f.peak >= thrStrong);
+  let pool = cand.filter(f => f.peak >= thrStrong), evidence = 'flight';
+  if (!pool.length && st) { // nur schwache Abhebung: sie muss zum Stehenbleiben passen
+    pool = cand.filter(f => f.kl >= st.kLand - Math.round(0.35 * fps) && f.kl <= st.kLand + Math.round(0.2 * fps));
+  }
+  let use = null, e = eA, which = 'A';
+  if (pool.length) {
+    const best = Math.max(...pool.map(f => f.peak));
+    const strong = pool.filter(f => f.peak >= 0.5 * best).sort((a, b) => a.s - b.s);
+    const f0 = strong[0], ov = strong.filter(f => f.s <= f0.e && f.e >= f0.s);
+    const bA = ov.filter(f => f.which === 'A').sort((a, b) => b.peak - a.peak)[0], bB = ov.filter(f => f.which === 'B').sort((a, b) => b.peak - a.peak)[0];
+    use = bA && bB ? (bB.peak > bA.peak * 1.15 ? bB : bA) : (bA || bB);
+    which = use.which; e = which === 'B' ? eB : eA;
+    if (use.peak < thrStrong) evidence = 'weakFlight';
+  }
+  const candsOut = all.map(f => ({ w: f.which, s: idx[f.s], e: idx[f.e], pk: idx[f.pk], peak: +f.peak.toFixed(1) }));
+  const stopOut = st ? { iStop: idx[st.k], iLand: idx[st.kLand], vp: +st.vp.toFixed(2) } : null;
+  if (!use) {
+    if (!st) return { found: false, idx, elev: eA, cands: candsOut };
+    // keine Flugphase erkennbar, aber schneller Lauf mit abruptem Stopp: nur Näherung
+    const kl = st.kLand, ks = Math.max(0, kl - Math.round(0.5 * fps));
+    return { found: true, evidence: 'stop', idx, elev: eA, which: 'S', cands: candsOut, stop: stopOut,
+      iTakeoff: idx[ks], iApex: idx[Math.round((ks + kl) / 2)], iLanding: idx[kl], iStart: idx[0], peakElev: 0, flightFrames: kl - ks };
+  }
+  let kl = landOf(use, e);
+  // Zwei unabhängige Landezeitpunkte (Ende der Abhebung, Stehenbleiben): der frühere zählt. Zu früh ist harmlos (Füße noch hinter dem Landepunkt),
+  // zu spät führt zu späteren Fußspuren (Aufstehen, Weggehen) als vermeintlicher Landung.
+  if (st && Math.abs(kl - st.kLand) <= Math.round(0.35 * fps)) kl = Math.min(kl, st.kLand);
+  // Absprung: letzter Zeitpunkt vor dem Scheitel, an dem die Abhebung noch unter der halben Einschaltschwelle liegt
+  let ks = use.s; while (ks > 0 && e[ks - 1] > 0.035 * personH) ks--;
+  return {
+    found: true, evidence, idx, elev: e, which, cands: candsOut, stop: stopOut,
+    iTakeoff: idx[ks], iApex: idx[use.pk], iLanding: idx[kl], iStart: idx[0], peakElev: use.peak,
+    flightFrames: kl - ks
+  };
+}
+
+/* -------------------------------------------------------------- Abdruck-Suche */
+function findImprint(p) {
+  const res = p.res, nx = Math.ceil((p.x1 - p.x0) / res), ny = Math.ceil((p.y1 - p.y0) / res), n = nx * ny;
+  const L = new Float32Array(n), valid = new Uint8Array(n); let occl = 0, nOut = 0;
+  const Hi = p.Hi, w = p.w, h = p.h, dx = p.shift[0], dy = p.shift[1];
+  for (let j = 0; j < ny; j++) {
+    const Y = p.y0 + (j + 0.5) * res;
+    for (let i = 0; i < nx; i++) {
+      const X = p.x0 + (i + 0.5) * res, ww = Hi[6] * X + Hi[7] * Y + Hi[8];
+      if (ww <= 1e-9) { nOut++; continue; }
+      const px = (Hi[0] * X + Hi[1] * Y + Hi[2]) / ww, py = (Hi[3] * X + Hi[4] * Y + Hi[5]) / ww;
+      const qx = px + dx, qy = py + dy;
+      if (px < 2 || py < 2 || px > w - 3 || py > h - 3 || qx < 2 || qy < 2 || qx > w - 3 || qy > h - 3) { nOut++; continue; }
+      const o = j * nx + i;
+      if (p.excl && p.excl[((qy | 0) >> 1) * p.exW + ((qx | 0) >> 1)]) { occl++; continue; }
+      L[o] = Math.log(bilin(p.Ya, w, h, qx, qy) + 10) - Math.log(bilin(p.Yb, w, h, px, py) + 10);
+      valid[o] = 1;
+    }
+  }
+  const r1 = Math.max(6, Math.round(0.45 / res)), tmpA = new Float32Array(n), tmpB = new Float32Array(n);
+  const num = new Float32Array(n), den = new Float32Array(n), bn = new Float32Array(n), bd = new Float32Array(n), Ls = new Float32Array(n);
+  const smooth = wt => {
+    for (let o = 0; o < n; o++) { num[o] = L[o] * wt[o]; den[o] = wt[o]; }
+    boxBlur(num, nx, ny, r1, bn, tmpA); boxBlur(den, nx, ny, r1, bd, tmpB);
+    for (let o = 0; o < n; o++) Ls[o] = bd[o] > 1e-3 ? bn[o] / bd[o] : 0;
+  };
+  const wt = new Float32Array(n);
+  for (let o = 0; o < n; o++) wt[o] = valid[o];
+  smooth(wt);
+  const D = new Float32Array(n), vals = [];
+  for (let o = 0; o < n; o++) if (valid[o]) { D[o] = Math.abs(L[o] - Ls[o]); if ((o & 3) === 0) vals.push(D[o]); }
+  if (vals.length < 200) return { ok: false, reason: 'novalid', nx, ny };
+  const s1 = 1.4826 * median(vals);
+  const cut1 = Math.max(3.5 * s1, 0.02);
+  for (let o = 0; o < n; o++) wt[o] = valid[o] && D[o] < cut1 ? 1 : 0;
+  smooth(wt);
+  vals.length = 0;
+  for (let o = 0; o < n; o++) if (valid[o]) { D[o] = Math.abs(L[o] - Ls[o]); }
+  // leichte Glättung des Differenzbildes (3x3)
+  boxBlur(D, nx, ny, 1, bn, tmpA);
+  for (let o = 0; o < n; o++) if (valid[o]) { D[o] = bn[o]; if ((o & 3) === 0) vals.push(D[o]); }
+  const sigma = 1.4826 * median(vals);
+  const thr = Math.max(p.kSigma * sigma, p.minAbs);
+  let mask = new Uint8Array(n);
+  for (let o = 0; o < n; o++) mask[o] = valid[o] && D[o] > thr ? 1 : 0;
+  const m2 = new Uint8Array(n); erode3(mask, nx, ny, m2); dilate3(m2, nx, ny, mask);
+  const cc = labelCC(mask, nx, ny, true), cellCm2 = (res * 100) * (res * 100), comps = [];
+  const colCounts = [];
+  for (let c = 1; c <= cc.count; c++) {
+    const area = cc.area[c] * cellCm2; if (area < p.minAreaCm2) continue;
+    comps.push({ id: c, cells: cc.area[c], areaCm2: area, ix0: cc.x0[c], ix1: cc.x1[c], iy0: cc.y0[c], iy1: cc.y1[c],
+      cx: p.x0 + (cc.sx[c] / cc.area[c] + 0.5) * res, cy: p.y0 + (cc.sy[c] / cc.area[c] + 0.5) * res });
+  }
+  for (const c of comps) {
+    const cols = new Int32Array(nx); let sumD = 0;
+    for (let j = c.iy0; j <= c.iy1; j++) for (let i = c.ix0; i <= c.ix1; i++) {
+      const o = j * nx + i; if (cc.labels[o] === c.id) { cols[i]++; sumD += D[o]; }
+    }
+    let acc = 0, ic = c.ix0; const lim = Math.max(1, 0.015 * c.cells);
+    for (let i = c.ix0; i <= c.ix1; i++) { acc += cols[i]; if (acc >= lim) { ic = i; break; } }
+    c.minX = p.x0 + ic * res; c.maxX = p.x0 + (c.ix1 + 1) * res;
+    c.minY = p.y0 + c.iy0 * res; c.maxY = p.y0 + (c.iy1 + 1) * res;
+    // Y an der nahen Kante
+    let sy = 0, sn = 0;
+    for (let j = c.iy0; j <= c.iy1; j++) for (let i = ic; i <= Math.min(c.ix1, ic + 3); i++) { if (cc.labels[j * nx + i] === c.id) { sy += j; sn++; } }
+    c.yAtMin = p.y0 + ((sn ? sy / sn : (c.iy0 + c.iy1) / 2) + 0.5) * res;
+    c.snr = (sumD / c.cells) / Math.max(sigma, 1e-4);
+    c.contrast = sumD / c.cells;
+  }
+  return { ok: true, nx, ny, x0: p.x0, y0: p.y0, res, mask, labels: cc.labels, comps, sigma, thr, validFrac: vals.length * 4 / n, occludedCells: occl, outCells: nOut, nCells: n };
+}
+
+/* ------------------------------------------------ Eckpunkt-Verfeinerung (Unterpixel) */
+/* Sucht um (x0,y0) die stärkste Ecke (Harris) und verfeinert sie wie cornerSubPix. Y: Luminanz, w*h. */
+function refineCorner(Y, w, h, x0, y0, opt) {
+  opt = opt || {};
+  const R = opt.search || Math.max(8, Math.round(w / 60)), win = opt.win || Math.max(5, Math.round(w / 100));
+  const half = R + win + 3, xa = Math.max(2, Math.round(x0) - half), xb = Math.min(w - 3, Math.round(x0) + half);
+  const ya = Math.max(2, Math.round(y0) - half), yb = Math.min(h - 3, Math.round(y0) + half);
+  if (xb - xa < 8 || yb - ya < 8) return { ok: false, x: x0, y: y0, quality: 0 };
+  const gw = xb - xa + 1, gh = yb - ya + 1, gx = new Float32Array(gw * gh), gy = new Float32Array(gw * gh);
+  for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
+    const x = xa + i, y = ya + j, o = y * w + x;
+    gx[j * gw + i] = (Y[o + 1] - Y[o - 1]) * 0.5; gy[j * gw + i] = (Y[o + w] - Y[o - w]) * 0.5;
+  }
+  // Harris mit 5x5-Summe
+  let best = -1, bx = Math.round(x0), by = Math.round(y0);
+  for (let y = Math.round(y0) - R; y <= Math.round(y0) + R; y++) for (let x = Math.round(x0) - R; x <= Math.round(x0) + R; x++) {
+    if (Math.hypot(x - x0, y - y0) > R) continue;
+    let a = 0, b = 0, c = 0;
+    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+      const ii = x + i - xa, jj = y + j - ya; if (ii < 0 || jj < 0 || ii >= gw || jj >= gh) continue;
+      const u = gx[jj * gw + ii], v = gy[jj * gw + ii]; a += u * u; b += u * v; c += v * v;
+    }
+    const tr = a + c, det = a * c - b * b, hr = det - 0.04 * tr * tr;
+    // Bevorzugt Nähe zum Antippen
+    const wgt = 1 / (1 + 0.02 * ((x - x0) ** 2 + (y - y0) ** 2) / (R * R) * 25);
+    const sc = hr * wgt;
+    if (sc > best) { best = sc; bx = x; by = y; }
+  }
+  let qx = bx, qy = by, sig = win * 0.6, qual = 0, moved = 0;
+  for (let it = 0; it < 40; it++) {
+    let A = 0, B = 0, C = 0, bx_ = 0, by_ = 0, ws = 0;
+    for (let j = -win; j <= win; j++) for (let i = -win; i <= win; i++) {
+      const px = qx + i, py = qy + j; if (px < 2 || py < 2 || px > w - 3 || py > h - 3) continue;
+      const gxv = (bilin(Y, w, h, px + 1, py) - bilin(Y, w, h, px - 1, py)) * 0.5;
+      const gyv = (bilin(Y, w, h, px, py + 1) - bilin(Y, w, h, px, py - 1)) * 0.5;
+      const wt = Math.exp(-(i * i + j * j) / (2 * sig * sig));
+      const a = gxv * gxv * wt, b = gxv * gyv * wt, c = gyv * gyv * wt;
+      A += a; B += b; C += c; bx_ += a * px + b * py; by_ += b * px + c * py; ws += wt;
+    }
+    const det = A * C - B * B; if (ws === 0 || Math.abs(det) < 1e-9) break;
+    const nx = (C * bx_ - B * by_) / det, ny = (A * by_ - B * bx_) / det;
+    const tr = A + C, disc = Math.sqrt(Math.max(0, tr * tr / 4 - det)); qual = (tr / 2 - disc) / ws; // kleiner Eigenwert je Gewicht
+    const dx = nx - qx, dy = ny - qy; qx = nx; qy = ny;
+    if (Math.hypot(qx - bx, qy - by) > win + 2) { qx = bx; qy = by; break; }
+    if (dx * dx + dy * dy < 1e-5) break;
+  }
+  moved = Math.hypot(qx - x0, qy - y0);
+  return { ok: qual > 4 && moved <= R + win, x: qx, y: qy, quality: qual, moved };
+}
+
+/* ------------------------------------------------------ Linien-Verfeinerung (Viereck) */
+/* Linienpunkte entlang P0->P1: je Querschnitt der Ort der schmalen Markierung (hell/dunkel).
+   Linienmaß = Mitte gegen beide Seiten (min), dadurch zählen Stufenkanten (Sand/Rasen) nicht. */
+function ridgePeaks(Y, w, h, P0, P1, o) {
+  const L = Math.hypot(P1[0] - P0[0], P1[1] - P0[1]), d = [(P1[0] - P0[0]) / L, (P1[1] - P0[1]) / L], nn = [-d[1], d[0]];
+  const t0 = 0.08 * L, t1 = 0.92 * L, spacing = Math.max(1.5, L / 160), nS = Math.max(6, Math.floor((t1 - t0) / spacing));
+  const widths = o.widths || [1.2, 2.4, 4.5], S = o.S, st = o.st, pol = o.pol || 0, center = o.center || (() => 0), centroid = !!o.centroid;
+  const maxW = widths[widths.length - 1], padS = Math.ceil((maxW * 3.2) / st) + 2;
+  const M = Math.round(2 * S / st) + 1, tot = M + 2 * padS, prof = new Float32Array(tot), cum = new Float64Array(tot + 1);
+  const rP = new Float32Array(M), rN = new Float32Array(M), wP = new Uint8Array(M), wN = new Uint8Array(M), out = [];
+  for (let k = 0; k < nS; k++) {
+    const t = t0 + (t1 - t0) * k / (nS - 1), c = center(t), bx = P0[0] + d[0] * t, by = P0[1] + d[1] * t;
+    for (let m = 0; m < tot; m++) {
+      const sOff = c - S + (m - padS) * st; let v = 0;
+      for (let q = -1; q <= 1; q++) v += bilin(Y, w, h, bx + nn[0] * sOff + d[0] * q, by + nn[1] * sOff + d[1] * q);
+      prof[m] = v / 3; cum[m + 1] = cum[m] + prof[m];
+    }
+    const mean = (i0, i1) => (cum[i1 + 1] - cum[i0]) / (i1 - i0 + 1);
+    for (let m = 0; m < M; m++) {
+      const mc = m + padS; let bP = 0, bN = 0, iP = 0, iN = 0;
+      for (let wi = 0; wi < widths.length; wi++) {
+        const wd = widths[wi], hc = Math.max(1, Math.round(wd / (2 * st))), g0 = Math.round(wd * 0.9 / st) + hc, g1 = g0 + Math.max(2, Math.round(wd * 1.3 / st));
+        if (mc - g1 < 0 || mc + g1 >= tot) continue;
+        const cc = mean(mc - hc, mc + hc), lo = mean(mc - g1, mc - g0), hi = mean(mc + g0, mc + g1);
+        const rp = Math.min(cc - lo, cc - hi), rn = Math.min(lo - cc, hi - cc);
+        if (rp > bP) { bP = rp; iP = wi; } if (rn > bN) { bN = rn; iN = wi; }
+      }
+      rP[m] = bP; rN[m] = bN; wP[m] = iP; wN[m] = iN;
+    }
+    let bi = -1, bv = 0, sg = 0;
+    for (let m = 1; m < M - 1; m++) {
+      if (pol >= 0 && rP[m] > bv && rP[m] >= rP[m - 1] && rP[m] >= rP[m + 1]) { bv = rP[m]; bi = m; sg = 1; }
+      if (pol <= 0 && rN[m] > bv && rN[m] >= rN[m - 1] && rN[m] >= rN[m + 1]) { bv = rN[m]; bi = m; sg = -1; }
+    }
+    if (bi < 1 || bv < (o.minStr || 4)) continue;
+    const rr = sg > 0 ? rP : rN, m0 = rr[bi - 1], m1 = rr[bi], m2 = rr[bi + 1], den = m0 - 2 * m1 + m2;
+    let pos = bi + (Math.abs(den) < 1e-9 ? 0 : clamp(0.5 * (m0 - m2) / den, -0.5, 0.5));
+    if (centroid) {
+      // Linienmitte = Mitte zwischen steigender und fallender Kante (robust neben Stufenkanten, z. B. Laufbahn/Sand)
+      const wd = widths[sg > 0 ? wP[bi] : wN[bi]], mc = bi + padS, R = Math.max(4, Math.round(Math.max(wd * 1.3, 2.0) / st));
+      const sm = Math.max(1, Math.round(0.6 / st)), lo = mc - R - sm - 1, hi = mc + R + sm + 1;
+      if (lo >= 1 && hi < tot - 1) {
+        const sv = i => { let a = 0, n = 0; for (let j = -sm; j <= sm; j++) { a += prof[i + j]; n++; } return a / n; };
+        const dv = i => (sv(i + 1) - sv(i - 1)) / (2 * st);
+        let iL = -1, vL = 0, iR = -1, vR = 0;
+        for (let i = mc - R; i <= mc; i++) { const v = sg * dv(i); if (v > vL) { vL = v; iL = i; } }
+        for (let i = mc; i <= mc + R; i++) { const v = -sg * dv(i); if (v > vR) { vR = v; iR = i; } }
+        if (iL > 0 && iR > iL && vL > 1.2 && vR > 1.2) {
+          const refine = (i, sgn) => { const m0 = sgn * dv(i - 1), m1 = sgn * dv(i), m2 = sgn * dv(i + 1), dn = m0 - 2 * m1 + m2; return i + (Math.abs(dn) < 1e-9 ? 0 : clamp(0.5 * (m0 - m2) / dn, -0.5, 0.5)); };
+          const eL = refine(iL, sg), eR = refine(iR, -sg);
+          if (eR - eL < 1.6 * wd / st + 3) pos = 0.5 * (eL + eR) - padS;
+        }
+      }
+    }
+    const s = c - S + pos * st;
+    out.push({ t, s, str: bv, sg, x: bx + nn[0] * s, y: by + nn[1] * s });
+  }
+  return out;
+}
+function lsqLine(pts, wf) {
+  let sw = 0, st = 0, ss = 0, stt = 0, sts = 0;
+  for (const p of pts) { const wt = wf(p); sw += wt; st += wt * p.t; ss += wt * p.s; stt += wt * p.t * p.t; sts += wt * p.t * p.s; }
+  const den = sw * stt - st * st; if (Math.abs(den) < 1e-9) return null;
+  const b = (sw * sts - st * ss) / den; return { a: (ss - b * st) / sw, b };
+}
+/* Grobe Linie einer Seite (RANSAC über beide Polaritäten). */
+function fitSideLine(Y, w, h, P0, P1, opt) {
+  opt = opt || {};
+  const L = Math.hypot(P1[0] - P0[0], P1[1] - P0[1]); if (L < 8) return { ok: false };
+  const d = [(P1[0] - P0[0]) / L, (P1[1] - P0[1]) / L], nn = [-d[1], d[0]];
+  const S1 = opt.search || Math.max(10, Math.round(0.02 * w));
+  const tapErr = opt.tapErr || 10, bmax = Math.min(1.5, 2 * tapErr / L + 0.04);
+  const ransac = pk => {
+    const rng = mulberry32(4242); let best = null;
+    for (let it = 0; it < 160; it++) {
+      const i = (rng() * pk.length) | 0, j = (rng() * pk.length) | 0; if (Math.abs(pk[i].t - pk[j].t) < 0.15 * L) continue;
+      const b = (pk[j].s - pk[i].s) / (pk[j].t - pk[i].t), a = pk[i].s - b * pk[i].t; let sc = 0;
+      if (Math.abs(b) > bmax || Math.abs(a) > S1 || Math.abs(a + b * L) > S1) continue;
+      for (const p of pk) if (Math.abs(p.s - (a + b * p.t)) < 1.0) sc += Math.min(p.str, 60);
+      if (!best || sc > best.sc) best = { a, b, sc };
+    }
+    return best;
+  };
+  let best = null, pol = 0, pk = [];
+  for (const pp of [1, -1]) {
+    const cand = ridgePeaks(Y, w, h, P0, P1, { S: S1, st: 0.5, pol: pp, widths: opt.widths }); if (cand.length < 6) continue;
+    const bs = ransac(cand); if (bs && (!best || bs.sc > best.sc)) { best = bs; pol = pp; pk = cand; }
+  }
+  if (!best) return { ok: false };
+  let ln = { a: best.a, b: best.b };
+  { const inl = pk.filter(p => Math.abs(p.s - (ln.a + ln.b * p.t)) < 1.2); const f = inl.length >= 4 ? lsqLine(inl, () => 1) : null; if (f) ln = f; }
+  const nS = Math.max(6, Math.floor((0.84 * L) / Math.max(1.5, L / 160)));
+  let p2 = pk;
+  for (let pass = 0; pass < 2; pass++) {
+    p2 = ridgePeaks(Y, w, h, P0, P1, { S: pass ? 1.8 : 3, st: 0.2, pol, widths: opt.widths, center: t => ln.a + ln.b * t, centroid: true });
+    if (p2.length < 6) break;
+    let cur = ln;
+    for (let it = 0; it < 6; it++) {
+      const ar = p2.map(p => Math.abs(p.s - (cur.a + cur.b * p.t))).sort((x, y) => x - y), sc = Math.max(0.25, 4.685 * 1.4826 * ar[ar.length >> 1]);
+      const f = lsqLine(p2, p => { const u = (p.s - (cur.a + cur.b * p.t)) / sc; return Math.abs(u) < 1 ? (1 - u * u) * (1 - u * u) : 0; });
+      if (!f) break; cur = f;
+    }
+    ln = cur;
+  }
+  const res = p2.map(p => p.s - (ln.a + ln.b * p.t)), good = p2.filter((p, i) => Math.abs(res[i]) < 0.7);
+  const rms = Math.sqrt(good.reduce((a, p) => a + (p.s - (ln.a + ln.b * p.t)) ** 2, 0) / Math.max(1, good.length));
+  return { ok: good.length >= 0.55 * nS && good.length >= 6, a: ln.a, b: ln.b, rms, inl: good.length, n: nS, inlFrac: good.length / nS, strength: good.reduce((a, p) => a + p.str, 0) / Math.max(1, good.length), d, nn, P0, L, pol, pts: good.map(p => [p.x, p.y]) };
+}
+function sideToImgLine(sd) { const q0 = [sd.P0[0] + sd.nn[0] * sd.a, sd.P0[1] + sd.nn[1] * sd.a], q1 = [sd.P0[0] + sd.d[0] * sd.L + sd.nn[0] * (sd.a + sd.b * sd.L), sd.P0[1] + sd.d[1] * sd.L + sd.nn[1] * (sd.a + sd.b * sd.L)]; return [q0, q1]; }
+function intersectLines(l1, l2) {
+  const hh = (p, q) => [p[1] - q[1], q[0] - p[0], p[0] * q[1] - p[1] * q[0]];
+  const a = hh(l1[0], l1[1]), b = hh(l2[0], l2[1]);
+  const x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0];
+  if (Math.abs(z) < 1e-12) return null; return [x / z, y / z];
+}
+function solveSym(A, b) { return solveLinear(A.map(r => r.slice()), b.slice()); }
+function invSym(A) {
+  const n = A.length, out = [];
+  for (let j = 0; j < n; j++) { const e = new Array(n).fill(0); e[j] = 1; const c = solveLinear(A.map(r => r.slice()), e); if (!c) return null; out.push(c); }
+  return out; // Spalten; symmetrisch
+}
+/* Viereck (Ecken c0..c3 im Kreis) direkt an Linienpunkte anpassen. sidePts[i]: Punkte der Seite c_i->c_{i+1}. */
+function gnQuad(init, sidePts, tapSigma, lineSigma, iters) {
+  let th = []; for (const c of init) th.push(c[0], c[1]);
+  const prior = init.slice(), n = 4;
+  const dist = (th, i, p) => {
+    const ax = th[2 * i], ay = th[2 * i + 1], bx = th[2 * ((i + 1) % n)], by = th[2 * ((i + 1) % n) + 1], ex = bx - ax, ey = by - ay, l = Math.hypot(ex, ey) || 1e-9;
+    return ((p[0] - ax) * ey - (p[1] - ay) * ex) / l;
+  };
+  let rho = lineSigma; const wScale = () => 1 / (rho * rho), wPrior = 1 / (tapSigma * tapSigma);
+  const evalAll = (t) => { const r = []; for (let i = 0; i < n; i++) for (const p of sidePts[i]) r.push(dist(t, i, p)); return r; };
+  let H = null;
+  for (let it = 0; it < (iters || 12); it++) {
+    // robuste Gewichte (Tukey) aus aktuellen Residuen
+    const r0 = evalAll(th), ar = r0.map(Math.abs).sort((a, b) => a - b), sc = Math.max(0.3, 4.685 * 1.4826 * (ar[ar.length >> 1] || 0.2));
+    const wt = r0.map(v => { const u = v / sc; return Math.abs(u) < 1 ? (1 - u * u) * (1 - u * u) : 0; });
+    const A = Array.from({ length: 8 }, () => new Array(8).fill(0)), g = new Array(8).fill(0);
+    let k = 0; const eps = 1e-3;
+    for (let i = 0; i < n; i++) {
+      // Nur die 4 beteiligten Parameter einer Seite ändern die Distanz (Ecke i und i+1)
+      const idx = [2 * i, 2 * i + 1, 2 * ((i + 1) % n), 2 * ((i + 1) % n) + 1];
+      for (const p of sidePts[i]) {
+        const wk = wt[k] * wScale(), r = r0[k]; k++; if (wk === 0) continue;
+        const J = idx.map(j => { const t2 = th.slice(); t2[j] += eps; return (dist(t2, i, p) - r) / eps; });
+        for (let a = 0; a < 4; a++) { g[idx[a]] += wk * J[a] * r; for (let b = 0; b < 4; b++) A[idx[a]][idx[b]] += wk * J[a] * J[b]; }
+      }
+    }
+    for (let i = 0; i < n; i++) for (let c = 0; c < 2; c++) { const j = 2 * i + c, r = th[j] - prior[i][c]; A[j][j] += wPrior; g[j] += wPrior * r; }
+    const dlt = solveSym(A, g.map(v => -v)); if (!dlt) break;
+    let mx = 0; for (let j = 0; j < 8; j++) { th[j] += dlt[j]; mx = Math.max(mx, Math.abs(dlt[j])); }
+    H = A; if (mx < 1e-4) break;
+  }
+  // Endwerte: Residuen und Kovarianz
+  const r = evalAll(th), ar = r.map(Math.abs).sort((a, b) => a - b), medAbs = ar.length ? ar[ar.length >> 1] : 0;
+  const inl = r.filter(v => Math.abs(v) < 0.8), rms = Math.sqrt(inl.reduce((a, v) => a + v * v, 0) / Math.max(1, inl.length));
+  return { corners: [0, 1, 2, 3].map(i => [th[2 * i], th[2 * i + 1]]), rms, medAbs, nPts: r.length, nInl: inl.length, info: H };
+}
+/* Vier angetippte Ecken (im Kreis) -> verfeinerte Ecken, Kovarianz, Qualität. */
+function refineQuad(Y, w, h, taps, opt) {
+  opt = opt || {}; const n = 4, tapSigma = opt.tapSigma || 8, lineSigma = opt.lineSigma || 0.25;
+  const sides = []; for (let i = 0; i < n; i++) sides.push(fitSideLine(Y, w, h, taps[i], taps[(i + 1) % n], opt));
+  const okSides = sides.filter(s => s.ok).length;
+  // Startecken: Linienschnitte, sonst Tipp
+  const lines = sides.map(sd => sd.ok ? sideToImgLine(sd) : null);
+  let init = taps.map((t, i) => {
+    const A = lines[(i + n - 1) % n], B = lines[i];
+    if (A && B) { const c = intersectLines(A, B); if (c && Math.hypot(c[0] - t[0], c[1] - t[1]) < 0.08 * w) return c; }
+    return t.slice();
+  });
+  let sidePts = sides.map(sd => sd.ok ? sd.pts : []);
+  let fit = gnQuad(init, sidePts, tapSigma, lineSigma, 15);
+  // zweiter Durchgang: Linienpunkte neu entlang der angepassten Seiten suchen
+  for (let pass = 0; pass < 2 && okSides >= 2; pass++) {
+    const c = fit.corners, pts2 = [];
+    for (let i = 0; i < n; i++) {
+      if (!sides[i].ok) { pts2.push([]); continue; }
+      const P0 = c[i], P1 = c[(i + 1) % n];
+      const pk = ridgePeaks(Y, w, h, P0, P1, { S: 2.2, st: 0.2, pol: sides[i].pol, widths: opt.widths, centroid: true });
+      pts2.push(pk.map(p => [p.x, p.y]));
+    }
+    fit = gnQuad(c, pts2, tapSigma, lineSigma, 15); sidePts = pts2;
+  }
+  // Kovarianz der 8 Ecken-Parameter (stat.) aus der Informationsmatrix, skaliert mit der tatsächlichen Streuung
+  const infoInv = fit.info ? invSym(fit.info) : null;
+  const sc = Math.max(1, (Math.max(fit.rms, lineSigma) / lineSigma) ** 2);
+  const cov = infoInv ? infoInv.map(r => r.map(v => v * sc)) : null;
+  const sig = [0, 1, 2, 3].map(i => cov ? Math.sqrt(Math.max(0, 0.5 * (cov[2 * i][2 * i] + cov[2 * i + 1][2 * i + 1]))) : null);
+  const status = fit.corners.map((c, i) => sig[i] !== null && sig[i] < 1.2 && okSides >= 3 ? 'line' : 'tap');
+  return { corners: fit.corners, cov, sigma: sig, status, sides, okSides, rms: fit.rms, nPts: fit.nPts, nInl: fit.nInl, allLines: okSides === 4 && status.every(s => s === 'line'), lineSigma };
+}
+
+/* ---------------------------------------------------------------- Analyzer */
+class Analyzer {
+  constructor(cal, opts) {
+    this.cal0 = cal; this.cal = cal;
+    this.o = Object.assign({ fps: 30, nBg: 8, ring: 18, mode: 'first', refPatches: null, maxSec: 45 }, opts || {});
+    this.n = 0; this.w = 0; this.h = 0; this.ready = false;
+    this.bgBuf = []; this.track = []; this.ring = []; this.notes = [];
+    this.live = { landed: false, quiet: 0, jumped: false };
+  }
+  _alloc(w, h) {
+    this.w = w; this.h = h; this.tw = w >> 1; this.th = h >> 1;
+    const t = this.tw * this.th;
+    this.F = { Y: new Float32Array(t), Cr: new Float32Array(t), Cb: new Float32Array(t) };
+    this.mask = new Uint8Array(t); this.m2 = new Uint8Array(t); this.m3 = new Uint8Array(t);
+    this.minArea = Math.max(60, Math.round(0.0016 * t));
+  }
+  _feat(rgba, F) {
+    const w = this.w, tw = this.tw, th = this.th;
+    for (let y = 0; y < th; y++) {
+      const i0 = 2 * y * w * 4, i1 = (2 * y + 1) * w * 4;
+      for (let x = 0; x < tw; x++) {
+        const a = i0 + 8 * x, b = i1 + 8 * x;
+        const r = (rgba[a] + rgba[a + 4] + rgba[b] + rgba[b + 4]) * 0.25;
+        const g = (rgba[a + 1] + rgba[a + 5] + rgba[b + 1] + rgba[b + 5]) * 0.25;
+        const bl = (rgba[a + 2] + rgba[a + 6] + rgba[b + 2] + rgba[b + 6]) * 0.25;
+        const Y = 0.299 * r + 0.587 * g + 0.114 * bl, o = y * tw + x;
+        F.Y[o] = Y; F.Cr[o] = r - Y; F.Cb[o] = bl - Y;
+      }
+    }
+  }
+  _lumaFull(rgba, out) {
+    const n = this.w * this.h;
+    for (let i = 0, o = 0; i < n; i++, o += 4) out[i] = 0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2];
+    return out;
+  }
+  _makeBg() {
+    const K = this.bgBuf.length, w = this.w, h = this.h, N = w * h;
+    const bg = new Uint8ClampedArray(N * 4), v = new Float64Array(K);
+    for (let p = 0; p < N; p++) {
+      for (let c = 0; c < 3; c++) {
+        for (let k = 0; k < K; k++) {
+          const x = this.bgBuf[k][p * 4 + c]; let j = k - 1;
+          while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j--; }
+          v[j + 1] = x;
+        }
+        bg[p * 4 + c] = K & 1 ? v[(K - 1) >> 1] : 0.5 * (v[K / 2 - 1] + v[K / 2]);
+      }
+      bg[p * 4 + 3] = 255;
+    }
+    this.bgRGBA = bg;
+    this.bgF = { Y: new Float32Array(this.tw * this.th), Cr: new Float32Array(this.tw * this.th), Cb: new Float32Array(this.tw * this.th) };
+    this._feat(bg, this.bgF);
+    // zeitliches Rauschen
+    const t = this.tw * this.th, sY = [], sC = [], Fk = this.bgBuf.map(f => { const F = { Y: new Float32Array(t), Cr: new Float32Array(t), Cb: new Float32Array(t) }; this._feat(f, F); return F; });
+    for (let o = 0; o < t; o += 5) {
+      let m = 0, mc = 0; for (let k = 0; k < K; k++) { m += Fk[k].Y[o]; mc += Fk[k].Cr[o]; }
+      m /= K; mc /= K; let vv = 0, vc = 0;
+      for (let k = 0; k < K; k++) { vv += (Fk[k].Y[o] - m) ** 2; vc += (Fk[k].Cr[o] - mc) ** 2; }
+      sY.push(Math.sqrt(vv / K)); sC.push(Math.sqrt(vc / K));
+    }
+    this.noiseY = median(sY); this.noiseC = median(sC);
+    this.thrY = Math.max(14, 5 * this.noiseY); this.thrC = Math.max(13, 5 * this.noiseC);
+    // Bewegung im Referenzbild?
+    let moving = 0;
+    for (const F of Fk) {
+      this.F = F; this._fg(F, this.mask, true);
+      let c = 0; for (let o = 0; o < t; o++) c += this.mask[o]; if (c / t > 0.012) moving++;
+    }
+    this.F = { Y: new Float32Array(t), Cr: new Float32Array(t), Cb: new Float32Array(t) };
+    this.bgMoving = moving;
+    if (moving >= 2) this.notes.push({ level: 'warn', text: 'Im Referenzbild (Anfang der Aufnahme) war schon Bewegung. Aufnahme mit leerer Grube beginnen.' });
+    this.bgY = this._lumaFull(bg, new Float32Array(N));
+    this.bgBuf = null;
+    this._adjustCal();
+    this.ready = true;
+  }
+  _adjustCal() {
+    const cal = this.cal0, o = this.o;
+    this.camShift = { n: 0, dx: 0, dy: 0, spread: 0, tracked: false };
+    if (!o.refPatches || !o.refPatches.length) { this.cal = cal; return; }
+    const res = trackPatches(o.refPatches, this.bgY, this.w, this.h, o.refSearch || 14);
+    const s = summarizeShift(res); this.camShift = Object.assign(s, { tracked: true, total: res.length });
+    if (s.n >= 2 && (Math.abs(s.dx) > 0.4 || Math.abs(s.dy) > 0.4)) {
+      const pts = cal.imgPts.map((p, k) => res[k] && res[k].ok ? [p[0] + res[k].dx, p[1] + res[k].dy] : [p[0] + s.dx, p[1] + s.dy]);
+      const c2 = makeCalibration(pts, cal.worldPts, cal.w, cal.h, { clickSigmaPx: cal.clickSigmaPx, xLine: cal.xLine, cov8: cal.cov8, sigSys: cal.sigSys });
+      if (c2) this.cal = c2;
+    } else this.cal = cal;
+    if (s.n === 0) this.notes.push({ level: 'info', text: 'Kamera-Verschiebung gegenüber der Kalibrierung konnte nicht geprüft werden (keine Referenzpunkte sichtbar).' });
+    else if (Math.hypot(s.dx, s.dy) > 3) this.notes.push({ level: 'warn', text: 'Die Kamera hat sich seit der Kalibrierung um ca. ' + Math.hypot(s.dx, s.dy).toFixed(0) + ' Pixel bewegt. Es wurde korrigiert; bei großer Verschiebung bitte neu kalibrieren.' });
+  }
+  _fg(F, mask, noMorph) {
+    const bg = this.bgF, tw = this.tw, th = this.th, t = tw * th;
+    const ratios = [];
+    for (let y = 3; y < th; y += 7) for (let x = 3; x < tw; x += 7) { const o = y * tw + x; if (bg.Y[o] > 30) ratios.push(F.Y[o] / bg.Y[o]); }
+    const g = clamp(ratios.length ? median(ratios) : 1, 0.6, 1.6), ig = 1 / g;
+    const tY = this.thrY, tC = this.thrC;
+    for (let o = 0; o < t; o++) {
+      const by = bg.Y[o], dY = F.Y[o] * ig - by;
+      const dCr = F.Cr[o] * ig - bg.Cr[o], dCb = F.Cb[o] * ig - bg.Cb[o];
+      const dC = Math.sqrt(dCr * dCr + dCb * dCb);
+      let fg = Math.abs(dY) > tY || dC > tC;
+      if (fg && dY < 0) {
+        // Schatten: dunkler, aber gleiche Farbart (normiert auf Helligkeit)
+        const ratio = (F.Y[o] * ig) / Math.max(by, 1);
+        if (ratio > 0.3 && ratio < 0.97) {
+          const yy = Math.max(F.Y[o] * ig, 1);
+          const cn = Math.hypot(F.Cr[o] * ig / yy - bg.Cr[o] / Math.max(by, 1), F.Cb[o] * ig / yy - bg.Cb[o] / Math.max(by, 1));
+          if (cn < 0.07 && dC < tC * 2.2) fg = false;
+        }
+      }
+      mask[o] = fg ? 1 : 0;
+    }
+    if (noMorph) return g;
+    erode3(mask, tw, th, this.m2); dilate3(this.m2, tw, th, this.m3);
+    dilate3(this.m3, tw, th, this.m2); erode3(this.m2, tw, th, mask);
+    return g;
+  }
+  _compInfo(mask) {
+    const tw = this.tw, th = this.th, cc = labelCC(mask, tw, th, true), out = [];
+    for (let c = 1; c <= cc.count; c++) if (cc.area[c] >= this.minArea) {
+      out.push({ id: c, area: cc.area[c], x0: cc.x0[c], y0: cc.y0[c], x1: cc.x1[c], y1: cc.y1[c], cx: cc.sx[c] / cc.area[c], cy: cc.sy[c] / cc.area[c] });
+    }
+    out.sort((a, b) => b.area - a.area);
+    return { cc, comps: out };
+  }
+  _footX(cc, c) {
+    const tw = this.tw, hgt = c.y1 - c.y0 + 1, rows = Math.max(2, Math.round(0.07 * hgt));
+    let sm = 0, n = 0, lo = 1e9, hi = -1e9;
+    for (let y = Math.max(c.y0, c.y1 - rows + 1); y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (cc.labels[y * tw + x] === c.id) { sm += x; n++; if (x < lo) lo = x; if (x > hi) hi = x; }
+    return n ? { mean: sm / n, lo, hi } : { mean: (c.x0 + c.x1) / 2, lo: c.x0, hi: c.x1 };
+  }
+  addFrame(rgba, w, h) {
+    if (!this.w) this._alloc(w, h);
+    this.n++;
+    if (!this.ready) {
+      this.bgBuf.push(rgba.slice());
+      if (this.bgBuf.length >= this.o.nBg) this._makeBg();
+      return { phase: 'bg', n: this.n };
+    }
+    const i = this.track.length;
+    this._feat(rgba, this.F);
+    this._fg(this.F, this.mask);
+    const { cc, comps } = this._compInfo(this.mask);
+    const t = { i, present: false, comps: comps.slice(0, 4).map(c => ({ area: c.area, x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1 })) };
+    if (comps.length) {
+      const m = comps[0];
+      const ft = this._footX(cc, m);
+      Object.assign(t, { present: true, area: m.area, x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, footX: ft.mean, footLo: ft.lo, footHi: ft.hi });
+      if (comps.length > 1 && comps[1].area > 0.4 * m.area) t.multi = true;
+    }
+    this.track.push(t);
+    // Ringpuffer der letzten Frames
+    const slot = this.ring.length < this.o.ring ? null : this.ring.shift();
+    const e = slot || { rgba: new Uint8ClampedArray(rgba.length), mask: new Uint8Array(this.mask.length) };
+    e.rgba.set(rgba); e.mask.set(this.mask); e.i = i; e.comps = t.comps;
+    this.ring.push(e);
+    return this._liveUpdate(t);
+  }
+  _inRoi(tc, personH) {
+    // steht der Springer (Fußpunkt) im Bereich der Grube?
+    const cal = this.cal, xs = cal.worldPts.map(p => p[0]), ys = cal.worldPts.map(p => p[1]);
+    const X0 = Math.min(...xs) - 0.4 + (cal.xLine || 0), X1 = Math.max(...xs) + 1.0, Y0 = Math.min(...ys) - 0.4, Y1 = Math.max(...ys) + 0.4;
+    const q = imgToWorld(cal, (tc.x0 + tc.x1) + 1, 2 * tc.y1 + 1); // Mitte unten, in Analysepixeln
+    return q[0] >= X0 && q[0] <= X1 && q[1] >= Y0 && q[1] <= Y1;
+  }
+  _liveUpdate(t) {
+    const lv = this.live, n = this.track.length;
+    const pres = this.track.filter(x => x.present);
+    if (!lv.landed && n % 3 === 0 && pres.length >= 10) {
+      const hts = pres.map(x => x.y1 - x.y0 + 1), ph = median(hts);
+      const ev = detectEvents(this.track, this.o.fps, ph);
+      if (ev && ev.found) {
+        lv.jumped = true;
+        if (n - 1 - ev.iLanding >= 2) { lv.landed = true; lv.landIdx = ev.iLanding; }
+      }
+    }
+    if (lv.landed) {
+      const ph = median(pres.map(x => x.y1 - x.y0 + 1));
+      const tall = t.comps.some(c => (c.y1 - c.y0 + 1) >= 0.45 * ph && this._inRoi(c, ph));
+      lv.quiet = tall ? 0 : lv.quiet + 1;
+    }
+    return { phase: lv.landed ? 'after' : lv.jumped ? 'jump' : 'wait', present: t.present, bbox: t.present ? [t.x0, t.y0, t.x1, t.y1] : null,
+      jumped: lv.jumped, landed: lv.landed, quiet: lv.quiet, n: this.n };
+  }
+  stopReady() {
+    const lv = this.live;
+    if (lv.landed && lv.quiet >= Math.ceil(1.0 * this.o.fps) && this.n - (lv.landIdx || 0) >= Math.ceil(1.3 * this.o.fps)) return true;
+    return this.n >= this.o.maxSec * this.o.fps;
+  }
+
+  /* ------------------------------------------------------------- Auswertung */
+  finish() {
+    const o = this.o, res = { ok: false, status: 'error', grade: 'none', notes: this.notes.slice(), fps: o.fps };
+    const note = (level, text) => res.notes.push({ level, text });
+    if (!this.ready) { note('error', 'Zu wenige Bilder für die Auswertung.'); return res; }
+    const cal = this.cal, tr = this.track, w = this.w, h = this.h;
+    res.cal = cal; res.camShift = this.camShift;
+    const present = tr.filter(t => t.present);
+    if (present.length < 6) { res.status = 'nojump'; note('error', 'Es wurde kein Springer erkannt. Kamera so ausrichten, dass der gesamte Anlauf und die Grube im Bild sind.'); return res; }
+    const personH = median(present.map(t => t.y1 - t.y0 + 1));
+    const ev = detectEvents(tr, o.fps, personH);
+    res.events = ev && ev.found ? { iStart: ev.iStart, iTakeoff: ev.iTakeoff, iApex: ev.iApex, iLanding: ev.iLanding, tStart: (ev.iStart + o.nBg) / o.fps, tTakeoff: (ev.iTakeoff + o.nBg) / o.fps, tLanding: (ev.iLanding + o.nBg) / o.fps, flightFrames: ev.flightFrames } : null;
+    res.evRaw = ev && ev.found ? { stop: ev.stop, cands: ev.cands, evidence: ev.evidence } : null;
+    res.trace = { yb: tr.map(t => t.present ? t.y1 : null), elev: ev ? Array.from(ev.elev) : [], idx: ev ? ev.idx : [] };
+    if (!ev || !ev.found) { res.status = 'nojump'; note('error', 'Es wurde kein Sprung erkannt (keine Flugphase im Video). Bitte den Absprung und die Landung vollständig filmen.'); return res; }
+    if (present.filter(t => t.multi).length > 0.15 * present.length) note('warn', 'Mehrere Personen im Bild. Die Zuordnung zum Springer kann falsch sein.');
+    if (o.fps < 20) note('warn', 'Niedrige Bildrate (' + o.fps.toFixed(0) + ' Bilder/s). Der Landeaugenblick ist ungenau; der Sandabdruck bestimmt das Ergebnis.');
+
+    // --- Fußposition bei der Landung (grobe Schätzung, Bereich der Fußpunkte)
+    const tl = tr[Math.min(tr.length - 1, ev.iLanding + 2)] && tr[Math.min(tr.length - 1, ev.iLanding + 2)].present ? tr[Math.min(tr.length - 1, ev.iLanding + 2)] : tr[ev.iLanding];
+    const footImg = [2 * tl.footX + 1, 2 * tl.y1 + 1];
+    const E = imgToWorld(cal, footImg[0], footImg[1]);
+    const eA = imgToWorld(cal, 2 * tl.footLo + 1, 2 * tl.y1 + 1), eB = imgToWorld(cal, 2 * tl.footHi + 1, 2 * tl.y1 + 1);
+    const Elo = Math.min(eA[0], eB[0], E[0]), Ehi = Math.max(eA[0], eB[0], E[0]);
+    res.footEstimate = { X: E[0], Y: E[1], Xlo: Elo, Xhi: Ehi, px: footImg };
+
+    // --- Nachher-Frames wählen
+    const minAfter = ev.iLanding + Math.ceil(0.25 * o.fps);
+    const ring = this.ring.filter(r => r.i >= minAfter);
+    if (!ring.length) { res.status = 'unreliable'; note('error', 'Die Aufnahme endet zu kurz nach der Landung. Bitte erst stoppen, wenn der Springer die Grube verlassen hat.'); return res; }
+    const free = ring.map(r => !r.comps.some(c => (c.y1 - c.y0 + 1) >= 0.45 * personH && this._inRoi(c, personH)));
+    let sel = [];
+    for (let k = ring.length - 1; k >= 0; k--) { if (free[k]) { sel.unshift(ring[k]); if (sel.length >= 7) break; } else if (sel.length) break; }
+    let personInPit = false;
+    if (sel.length === 0) { sel = ring.slice(-4); personInPit = true; note('warn', 'Der Springer war am Ende der Aufnahme noch in der Grube. Der Abdruck kann verdeckt sein. Aufnahme länger laufen lassen.'); }
+    else if (sel.length < 3) note('info', 'Nur wenige freie Bilder nach dem Sprung ausgewertet.');
+    res.afterFrames = sel.length;
+
+    // Medianbild (Luminanz) der Nachher-Frames + Ausschlussmaske (stehende Personen)
+    const N = w * h, Ya = new Float32Array(N), vals = new Float32Array(sel.length);
+    const lumas = sel.map(r => this._lumaFull(r.rgba, new Float32Array(N)));
+    for (let p = 0; p < N; p++) { for (let k = 0; k < sel.length; k++) vals[k] = lumas[k][p]; const s = Float32Array.from(vals).sort(); Ya[p] = s[sel.length >> 1]; }
+    const tw = this.tw, th = this.th, excl = new Uint8Array(tw * th); let exAny = false;
+    for (const r of sel) {
+      const { cc, comps } = this._compInfo(r.mask);
+      for (const c of comps) if ((c.y1 - c.y0 + 1) >= 0.45 * personH) {
+        exAny = true;
+        for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (cc.labels[y * tw + x] === c.id) excl[y * tw + x] = 1;
+      }
+    }
+    if (exAny) { const e2 = new Uint8Array(excl.length), e3 = new Uint8Array(excl.length); dilate3(excl, tw, th, e2); dilate3(e2, tw, th, e3); dilate3(e3, tw, th, excl); }
+    const afterRGBA = sel[sel.length - 1].rgba;
+
+    // Registrierung vorher/nachher
+    let shift = [0, 0], shiftOk = false, camSpread = 0;
+    {
+      const patches = extractPatches(this.bgY, w, h, cal.imgPts, 14);
+      const tp = trackPatches(patches, Ya, w, h, 10), s = summarizeShift(tp);
+      if (s.n >= 2) { shift = [s.dx, s.dy]; shiftOk = true; camSpread = s.spread; }
+      if (Math.hypot(shift[0], shift[1]) > 2.5) note('warn', 'Die Kamera hat sich während der Aufnahme bewegt (' + Math.hypot(shift[0], shift[1]).toFixed(1) + ' Pixel). Bitte ein Stativ oder eine feste Auflage nutzen.');
+    }
+    res.shift = shift;
+
+    // --- Abdruck suchen (Weltraster, 1 cm)
+    const xs = cal.worldPts.map(p => p[0]), ys = cal.worldPts.map(p => p[1]), xLine = cal.xLine || 0;
+    const gx0 = xLine - 0.3, gx1 = Math.max(...xs) + 1.0, gy0 = Math.min(...ys) - 0.5, gy1 = Math.max(...ys) + 0.5;
+    let rr = 0.01; while ((gx1 - gx0) / rr * (gy1 - gy0) / rr > 650000) rr *= 1.5;
+    const imp = findImprint({ Yb: this.bgY, Ya, w, h, excl, exW: tw, Hi: cal.Hi, shift, x0: gx0, x1: gx1, y0: gy0, y1: gy1, res: rr,
+      kSigma: o.kSigma || 5, minAbs: o.minAbs || 0.03, minAreaCm2: o.minAreaCm2 || 30 });
+    res.afterRGBA = afterRGBA; res.beforeRGBA = this.bgRGBA;
+    if (!imp.ok) { res.status = 'unreliable'; note('error', 'Der Sandbereich ist im Bild nicht sichtbar. Die Grube muss vollständig im Bild liegen.'); return res; }
+    res.imprint = { nx: imp.nx, ny: imp.ny, x0: imp.x0, y0: imp.y0, res: imp.res, mask: imp.mask, labels: imp.labels, sigma: imp.sigma, thr: imp.thr };
+    const comps = imp.comps.filter(c => c.cx > xLine + 0.05);
+    res.imgW = w; res.imgH = h; res.evidence = ev.evidence;
+    res.contacts = comps.map(c => ({ id: c.id, minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, yAtMin: c.yAtMin, cx: c.cx, cy: c.cy, areaCm2: c.areaCm2, snr: c.snr }));
+    if (!comps.length) { res.status = 'noimprint'; note('error', 'Es wurde kein Abdruck im Sand gefunden. Möglicherweise ist der Kontrast zu gering oder die Landung nicht im Bild.'); return res; }
+
+    // --- Landung zuordnen: Gruppe der Kontakte, die zu den Füßen im Video passen
+    const dist = c => {
+      const dx = Math.max(c.minX - Ehi, 0, Elo - c.maxX), dy = Math.max(c.minY - E[1], 0, E[1] - c.maxY);
+      return Math.hypot(dx, dy);
+    };
+    const fLo = Elo - 0.05, fHi = Ehi + 0.05, fLen = Math.max(0.15, fHi - fLo);
+    const ovl = c => Math.max(0, Math.min(c.maxX, fHi) - Math.max(c.minX, fLo));
+    let grp = comps.filter(c => ovl(c) >= 0.5 * Math.min(c.maxX - c.minX, fLen) && Math.abs(c.cy - E[1]) < 1.6);
+    let farFromFoot = false;
+    if (!grp.length) {
+      farFromFoot = true;
+      const byD = comps.slice().sort((a, b) => dist(a) - dist(b)); grp = [byD[0]];
+    }
+    const first = grp.reduce((m, c) => (c.minX < m.minX ? c : m), grp[0]);
+    const behind = comps.filter(c => c.minX <= Ehi + 0.30 && c.maxX >= Elo - 1.2 && Math.abs(c.cy - E[1]) < 1.2);
+    const nearest = (behind.length ? behind : grp).reduce((m, c) => (c.minX < m.minX ? c : m), first);
+    const cand = grp;
+    const chosen = o.mode === 'nearest' ? nearest : first;
+    res.chosen = { first: first.minX, nearest: nearest.minX, firstY: first.yAtMin, nearestY: nearest.yAtMin, area: chosen.areaCm2 };
+    res.chosenId = chosen.id;
+    const Xc = chosen.minX, Yc = chosen.yAtMin;
+    const dM = Xc - xLine;
+    res.landing = { X: Xc, Y: Yc, px: worldToImg(cal, Xc, Yc) };
+    res.takeoff = { X: xLine, Y: Yc, px: worldToImg(cal, xLine, Yc) };
+    res.distanceM = dM; res.mode = o.mode;
+    res.firstM = first.minX - xLine; res.nearestM = nearest.minX - xLine;
+    res.otherContacts = comps.filter(c => c !== chosen).map(c => ({ X: c.minX, Y: c.yAtMin }));
+
+    // --- Richtung: läuft der Springer in Richtung wachsender X?
+    {
+      const kRun = Math.max(0, Math.min(tr.length - 1, ev.iTakeoff - Math.round(0.4 * o.fps)));
+      let tRun = tr[kRun]; if (!tRun || !tRun.present) tRun = present[0];
+      const Er = imgToWorld(cal, 2 * tRun.footX + 1, 2 * tRun.y1 + 1);
+      res.runX = Er[0];
+      res.dirMismatch = E[0] < Er[0] - 0.4;
+    }
+
+    // --- Unsicherheit
+    const lp = res.landing.px, sc = localScale(cal, lp[0], lp[1]);
+    const mc = mcUncertainty(cal, [lp], cal.clickSigmaPx, 200, 99)[0];
+    const edgePx = 1.5, sEdge = Math.hypot(sc.dXdx * edgePx, sc.dXdy * edgePx);
+    const sRes = cal.overdetermined ? cal.rmsPx * Math.hypot(sc.dXdx, sc.dXdy) : 0;
+    const sCam = shiftOk ? 0.35 * Math.hypot(sc.dXdx, sc.dXdy) + 0.15 * Math.hypot(shift[0] * sc.dXdx, shift[1] * sc.dXdy) : 1.5 * Math.hypot(sc.dXdx, sc.dXdy);
+    const sContrast = chosen.snr < 3.5 ? 0.05 : chosen.snr < 5 ? 0.02 : 0.008;
+    const sSampling = 0.01 + 0.004 * Math.max(0, rr * 100 - 1);
+    // Plausibilität: Abweichung zwischen Abdruck und Füßen im Video bzw. zum nächsten Abdruck geht in die Unsicherheit ein
+    const dFoot0 = farFromFoot ? dist(chosen) : Math.max(0, Elo - Xc, Xc - Ehi);
+    const chLen = chosen.maxX - chosen.minX;
+    let sPlaus = 0.5 * Math.max(0, dFoot0 - 0.25);
+    if (chosen.areaCm2 < 120) sPlaus = Math.max(sPlaus, 0.04 + (120 - chosen.areaCm2) / 120 * 0.06); // nur Bruchstück erkannt: Rand kann weiter vorn liegen
+    if (chLen > 0.9) sPlaus = Math.max(sPlaus, 0.2 * (chLen - 0.9) + 0.05);
+    if (o.mode !== 'nearest' && first.minX - nearest.minX > 0.5) sPlaus = Math.max(sPlaus, 0.15);
+    if (o.mode !== 'nearest' && chosen.areaCm2 > 700) sPlaus = Math.max(sPlaus, 0.12); // Fläche größer als zwei Füße: vermutlich Gesäß oder Hände, nicht der erste Bodenkontakt
+    const parts = { geometrie: mc.sx, kante: sEdge, referenz: sRes, kamera: sCam, kontrast: sContrast, raster: sSampling, plausibilitaet: sPlaus };
+    let var_ = 0; for (const k in parts) var_ += parts[k] * parts[k];
+    let u95 = 2 * Math.sqrt(var_);
+    res.uncertainty = { parts, u95, scaleCmPx: Math.hypot(sc.dXdx, sc.dYdx) * 100, cmPerPxX: Math.abs(sc.dXdx) * 100 };
+
+    // --- Plausibilität & Güte
+    let level = u95 <= 0.05 ? 3 : u95 <= 0.10 ? 2 : 1; // 3 gut, 2 mittel, 1 unsicher
+    const down = (to, text) => { level = Math.min(level, to); note('warn', text); };
+    if (dM < 0.2) down(1, 'Der Abdruck liegt direkt an der Absprunglinie (' + (dM * 100).toFixed(0) + ' cm). Bitte Kalibrierung und Absprunglinie prüfen.');
+    const dFoot = Math.max(0, Elo - Xc, Xc - Ehi);
+    res.footDelta = dFoot;
+    if (ev.evidence === 'stop') down(1, 'Die Flugphase war im Bild kaum zu erkennen (Kamera zu hoch oder zu weit weg). Der Landezeitpunkt wurde nur am abrupten Stehenbleiben des Springers festgemacht.');
+    else if (ev.evidence === 'weakFlight') { level = Math.min(level, 2); note('info', 'Die Flugphase war im Bild nur schwach zu erkennen. Der Landezeitpunkt stützt sich zusätzlich auf das Stehenbleiben des Springers.'); }
+    if (chosen.areaCm2 < 60) down(1, 'Vom Abdruck wurde nur ein kleines Stück erkannt (' + chosen.areaCm2.toFixed(0) + ' cm²). Die wahre Kante kann weiter vorn liegen.');
+    else if (chosen.areaCm2 < 120) down(2, 'Der erkannte Abdruck ist klein (' + chosen.areaCm2.toFixed(0) + ' cm²). Rand eventuell unvollständig.');
+    if (o.mode !== 'nearest' && chosen.areaCm2 > 700) down(1, 'Die Abdruckfläche ist sehr groß (' + chosen.areaCm2.toFixed(0) + ' cm²), vermutlich Gesäß oder Hände. Der erste Bodenkontakt ist dann nicht eindeutig; nach Regelwerk zählt der nächste Abdruck (Einstellung „Nächster Abdruck“).');
+    if (chLen > 0.9) down(1, 'Der erkannte Abdruck ist ungewöhnlich lang (' + (chLen * 100).toFixed(0) + ' cm), vermutlich mit Störungen verbunden (z. B. Schatten oder Fußspuren).');
+    if (farFromFoot) down(1, 'Der gefundene Abdruck liegt weit von der Fußposition aus dem Video entfernt. Der Landepunkt ist nicht eindeutig.');
+    else if (dFoot > 0.5) down(1, 'Abdruck und Fußposition im Video unterscheiden sich um ' + (dFoot * 100).toFixed(0) + ' cm.');
+    else if (dFoot > 0.3) down(2, 'Abdruck und Fußposition im Video unterscheiden sich um ' + (dFoot * 100).toFixed(0) + ' cm.');
+    if (res.dirMismatch) down(1, 'Der Springer läuft in Bildrichtung auf die Absprunglinie zu, nicht davon weg. Vermutlich ist die Absprungseite vertauscht (Schalter „Absprungseite tauschen“).');
+    if (personInPit) level = Math.min(level, 1);
+    if (Math.abs(first.minX - nearest.minX) > 0.04) {
+      note('warn', 'Es gibt einen näheren Abdruck (' + ((first.minX - nearest.minX) * 100).toFixed(0) + ' cm näher an der Absprunglinie als der erste Bodenkontakt), z. B. durch Hände oder Fallen nach hinten. Nach Regelwerk zählt meist der nächste Abdruck.');
+      level = Math.min(level, (first.minX - nearest.minX) > 0.5 ? 1 : 2);
+    }
+    if (cand.length > 1) { const o2 = cand.filter(c => c !== first).reduce((m, c) => Math.min(m, Math.abs(c.minX - first.minX)), 9); if (o2 > 0.02 && o2 < 0.15) { /* mehrere Kontakte gleichzeitig: nächster zählt, gilt als normal */ } }
+    if (chosen.snr < 3.5) down(1, 'Der Abdruck hebt sich nur schwach vom Sand ab. Bei Gegenlicht, nassem Sand oder starkem Schatten ist die Erkennung unsicher.');
+    if (imp.occludedCells / imp.nCells > 0.02) { level = Math.min(level, 2); note('info', 'Ein Teil des Sandes war verdeckt.'); }
+    if (cal.overdetermined && cal.rmsPx > 2.5) down(2, 'Die Referenzpunkte passen nur auf ca. ' + cal.rmsPx.toFixed(1) + ' Pixel zusammen. Kalibrierpunkte prüfen.');
+    if (Math.abs(sc.dXdx) * 100 > 4) down(2, 'Grobe Auflösung (' + (Math.abs(sc.dXdx) * 100).toFixed(1) + ' cm pro Bildpunkt) am Landepunkt. Kamera näher an die Grube oder seitlicher aufstellen.');
+    if (this.bgMoving >= 2) level = Math.min(level, 2);
+    res.grade = level === 3 ? 'gut' : level === 2 ? 'mittel' : 'unsicher';
+    res.ok = true; res.status = 'ok';
+    res.grid = { x0: gx0, x1: gx1, y0: gy0, y1: gy1, res: rr };
+    res.excl = exAny; res.shiftOk = shiftOk;
+    return res;
+  }
+}
+
+/* ----------------------------------------------------------- Ausgabeformatierung */
+function formatResult(distM, u95M, grade) {
+  const cm = distM * 100, u = u95M * 100;
+  let step = 1, approx = false;
+  if (grade === 'unsicher') { step = 10; approx = true; } else if (grade === 'mittel') step = 5; else if (u > 3.5) step = 5;
+  const r = Math.round(cm / step) * step;
+  const m = (r / 100).toFixed(2).replace('.', ',');
+  return { cm: r, text: (approx ? 'ca. ' : '') + m + ' m', approx, uText: '± ' + Math.max(1, Math.round(u)) + ' cm' };
+}
+
+/* ------------------------------------------------------------ Draufsicht-Entzerrung */
+function renderTopDown(cal, rgba, w, h, offset, grid) {
+  const res = grid.res, nx = Math.ceil((grid.x1 - grid.x0) / res), ny = Math.ceil((grid.y1 - grid.y0) / res);
+  const out = new Uint8ClampedArray(nx * ny * 4), Hi = cal.Hi, dx = offset ? offset[0] : 0, dy = offset ? offset[1] : 0;
+  for (let j = 0; j < ny; j++) {
+    const Y = grid.y0 + (j + 0.5) * res;
+    for (let i = 0; i < nx; i++) {
+      const X = grid.x0 + (i + 0.5) * res, ww = Hi[6] * X + Hi[7] * Y + Hi[8], o = (j * nx + i) * 4;
+      out[o + 3] = 255;
+      if (ww <= 1e-9) continue;
+      const px = (Hi[0] * X + Hi[1] * Y + Hi[2]) / ww + dx, py = (Hi[3] * X + Hi[4] * Y + Hi[5]) / ww + dy;
+      if (px < 0 || py < 0 || px > w - 1.01 || py > h - 1.01) continue;
+      const x0 = px | 0, y0 = py | 0, fx = px - x0, fy = py - y0, a = (y0 * w + x0) * 4;
+      for (let c = 0; c < 3; c++) {
+        out[o + c] = (rgba[a + c] * (1 - fx) + rgba[a + 4 + c] * fx) * (1 - fy) + (rgba[a + w * 4 + c] * (1 - fx) + rgba[a + w * 4 + 4 + c] * fx) * fy;
+      }
+    }
+  }
+  return { data: out, w: nx, h: ny };
+}
+
+Object.assign(ZW, { clamp, median, mulberry32, gauss, bilin, fitHomography, applyH, inv3, mul3, makeCalibration, imgToWorld, worldToImg, localScale,
+  mcUncertainty, calibrationReport, boxBlur, erode3, dilate3, labelCC, extractPatches, trackPatches, summarizeShift, detectEvents, findImprint,
+  Analyzer, formatResult, renderTopDown, cholesky, laneBaseline, refineCorner, fitSideLine, refineQuad });
+if (typeof module !== 'undefined' && module.exports) module.exports = ZW;
+})(typeof window !== 'undefined' ? window : globalThis);

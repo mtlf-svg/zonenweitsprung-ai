@@ -1,0 +1,729 @@
+/* Zonenweitsprung AI: Oberfläche. Kern: core.js, zone.js, synth.js (Simulation). */
+(function () {
+'use strict';
+const ZW = window.ZW, $ = id => document.getElementById(id), clamp = ZW.clamp;
+const STORE = 'zwsm.v1';
+const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, jumps: [] };
+let cfg = Object.assign({}, defaults);
+try { const j = JSON.parse(localStorage.getItem(STORE) || 'null'); if (j && typeof j === 'object') cfg = Object.assign({}, defaults, j); } catch (e) { /* kein Speicher */ }
+const persist = () => { try { localStorage.setItem(STORE, JSON.stringify(cfg)); } catch (e) { /* ignorieren */ } };
+const nf = (v, d) => (+v).toFixed(d === undefined ? 2 : d).replace('.', ',');
+const fmtM = m => nf(m, 2) + ' m';
+const num = s => parseFloat(String(s).replace(',', '.'));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const tick = () => new Promise(r => setTimeout(r, 0));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ICON = {
+  warn: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/></svg>',
+  info: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>',
+  ok: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  bad: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5h.01"/></svg>'
+};
+
+/* ------------------------------------------------------------------ Hilfen */
+function toast(msg, ms) {
+  const root = $('toastRoot'); root.innerHTML = ''; const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; root.appendChild(t);
+  clearTimeout(toast.t); toast.t = setTimeout(() => { root.innerHTML = ''; }, ms || 3600);
+}
+function modal(html, buttons) {
+  return new Promise(res => {
+    const root = $('modalRoot'), m = document.createElement('div'); m.className = 'modal';
+    const box = document.createElement('div'); box.className = 'box'; box.setAttribute('role', 'dialog'); box.innerHTML = html;
+    const row = document.createElement('div'); row.className = 'row'; row.style.marginTop = '14px'; row.style.justifyContent = 'flex-end';
+    buttons.forEach(b => { const x = document.createElement('button'); x.className = 'btn' + (b.primary ? ' primary' : ' ghost'); x.textContent = b.label; x.type = 'button'; x.onclick = () => { root.innerHTML = ''; res(b.value); }; row.appendChild(x); });
+    const close = v => { document.removeEventListener('keydown', onKey, true); root.innerHTML = ''; res(v); };
+    const last = buttons.find(b => !b.primary) || buttons[0], onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); close(last ? last.value : undefined); } };
+    row.querySelectorAll('button').forEach((x, i) => { x.onclick = () => close(buttons[i].value); });
+    document.addEventListener('keydown', onKey, true);
+    m.addEventListener('click', ev => { if (ev.target === m) close(last ? last.value : undefined); });
+    box.appendChild(row); m.appendChild(box); root.innerHTML = ''; root.appendChild(m); const f = row.querySelector('button'); if (f) f.focus();
+  });
+}
+function setSeg(ids, activeId) { ids.forEach(i => $(i).setAttribute('aria-pressed', i === activeId ? 'true' : 'false')); }
+
+/* ------------------------------------------------------------------ Zustand */
+const S = {
+  stage: 'idle', src: null, calib: null, cal: null, last: null /* letzte Kalibrierung für Wiederverwendung */, res: null, view: 'top',
+  fix: false, cancel: false, busy: false, sim: false, manual: null, modeShown: null, saved: false, live: null, chk: null, drag: -1
+};
+
+/* ------------------------------------------------------------------ Tabs */
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+function showTab(n) {
+  ['measure', 'jumps', 'check'].forEach(t => { $('tab-' + t).hidden = t !== n; });
+  document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === n ? 'true' : 'false'));
+  if (n === 'jumps') renderJumps(); if (n === 'check') renderCheck();
+  window.scrollTo(0, 0);
+}
+
+/* ------------------------------------------------------------------ Einstellungen */
+function syncCfgUi() {
+  $('cfgL').value = cfg.L; $('cfgW').value = cfg.W; $('inL').value = cfg.L; $('inW').value = cfg.W;
+  setSeg(['modeFirst', 'modeNear'], cfg.mode === 'first' ? 'modeFirst' : 'modeNear');
+  setSeg(['takeL', 'takeR'], cfg.takeoff === 'left' ? 'takeL' : 'takeR');
+  document.querySelectorAll('[data-res]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.res === cfg.res ? 'true' : 'false'));
+  $('cfgPip').checked = !!cfg.pip;
+}
+function readDims(a, b) {
+  const L = num($(a).value), W = num($(b).value);
+  if (isFinite(L) && L >= 1 && L <= 12) cfg.L = L; if (isFinite(W) && W >= 0.3 && W <= 6) cfg.W = W; persist(); syncCfgUi();
+}
+['cfgL', 'cfgW'].forEach(i => $(i).addEventListener('change', () => { readDims('cfgL', 'cfgW'); S.last = null; }));
+['inL', 'inW'].forEach(i => $(i).addEventListener('change', () => { readDims('inL', 'inW'); if (S.calib) { S.calib.L = cfg.L; S.calib.W = cfg.W; S.last = null; refreshCalib(true); } }));
+$('modeFirst').onclick = () => { cfg.mode = 'first'; persist(); syncCfgUi(); };
+$('modeNear').onclick = () => { cfg.mode = 'nearest'; persist(); syncCfgUi(); };
+document.querySelectorAll('[data-res]').forEach(b => b.addEventListener('click', () => { cfg.res = +b.dataset.res; persist(); syncCfgUi(); S.last = null; }));
+$('takeL').onclick = () => setTakeoff('left'); $('takeR').onclick = () => setTakeoff('right');
+function setTakeoff(side) {
+  if (cfg.takeoff === side) return; cfg.takeoff = side; persist(); syncCfgUi();
+  if (S.calib) { const c = S.calib.corners; S.calib.corners = [c[3], c[2], c[1], c[0]]; S.calib.cov = null; S.calib.snapped = false; refreshCalib(true); }
+}
+
+/* ------------------------------------------------------------------ Videoquelle */
+const seekTo = (v, t) => new Promise(res => { let d = false; const f = () => { if (d) return; d = true; v.removeEventListener('seeked', f); res(); }; v.addEventListener('seeked', f); v.currentTime = t; setTimeout(f, 5000); });
+function estimateFps(v) {
+  return new Promise(res => {
+    if (!('requestVideoFrameCallback' in v)) return res(30);
+    const ts = []; let done = false;
+    const fin = async () => {
+      if (done) return; done = true; try { v.pause(); } catch (e) { /* */ }
+      let fps = 30;
+      if (ts.length >= 4) { const d = []; for (let i = 1; i < ts.length; i++) { const x = ts[i] - ts[i - 1]; if (x > 0) d.push(x); } d.sort((a, b) => a - b); const m = d[d.length >> 1]; if (m > 0) fps = Math.round(1 / m); }
+      try { await seekTo(v, 0.0001); } catch (e) { /* */ } res(clamp(fps, 5, 240));
+    };
+    const cb = (n, meta) => { ts.push(meta.mediaTime); if (ts.length >= 14) fin(); else v.requestVideoFrameCallback(cb); };
+    v.requestVideoFrameCallback(cb); setTimeout(fin, 2000); v.play().catch(fin);
+  });
+}
+async function openVideoFile(file) {
+  const url = URL.createObjectURL(file), v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
+  await new Promise((ok, err) => { v.onloadeddata = ok; v.onerror = () => err(new Error('Das Video kann auf diesem Gerät nicht gelesen werden.')); setTimeout(() => err(new Error('Das Video lädt nicht. Bitte erneut versuchen.')), 20000); });
+  if (!isFinite(v.duration)) { try { v.currentTime = 1e7; await sleep(300); } catch (e) { /* */ } }
+  const vw = v.videoWidth, vh = v.videoHeight; if (!vw || !vh) throw new Error('Das Video enthält kein Bild.');
+  const k = Math.min(1, cfg.res / Math.max(vw, vh)), W = Math.round(vw * k / 2) * 2, H = Math.round(vh * k / 2) * 2;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const ctx = cv.getContext('2d', { willReadFrequently: true });
+  const native = await estimateFps(v), fps = native > 31 ? 30 : Math.max(10, native);
+  const dur = v.duration, count = Math.max(1, Math.floor(dur * fps));
+  return {
+    kind: 'video', w: W, h: H, fps, native, count, name: file.name || 'Video', dur,
+    async frame(i) { await seekTo(v, Math.min(dur - 0.001, (i + 0.5) / fps)); ctx.drawImage(v, 0, 0, W, H); return ctx.getImageData(0, 0, W, H).data; },
+    async first() { await seekTo(v, Math.min(0.15, dur / 3)); ctx.drawImage(v, 0, 0, W, H); return ctx.getImageData(0, 0, W, H).data; },
+    async restart() { /* Video bleibt offen */ }, dispose() { try { URL.revokeObjectURL(url); v.removeAttribute('src'); v.load(); } catch (e) { /* */ } }
+  };
+}
+function makeSynthSource(preset) {
+  const cfgS = Object.assign({ w: 960, h: 540, seed: 1 + Math.floor(Math.random() * 9000) }, preset.cfg || {});
+  let sc = new ZW.SynthScene(cfgS), used = false;
+  const src = {
+    kind: 'synth', w: cfgS.w, h: cfgS.h, fps: sc.S.fps, native: sc.S.fps, count: sc.total, name: 'Simulation: ' + preset.name, truth: sc.truth, preset,
+    async frame(i) { return sc.frame(i).slice(); }, async first() { return sc.frame(0).slice(); },
+    handCorners(sigma) { const cal = sc.calibration(0, 1, false), rng = ZW.mulberry32(7); return cal.img.map(p => [p[0] + ZW.gauss(rng) * sigma, p[1] + ZW.gauss(rng) * sigma]); },
+    async restart() { sc = new ZW.SynthScene(cfgS); }, dispose() { /* */ }
+  };
+  return src;
+}
+const DEMOS = [
+  { name: 'Standard', cfg: {} }, { name: 'Harter Schatten', cfg: { shadowStrength: 0.6, sun: [0.8, -0.4] } },
+  { name: 'Dunkler Sand', cfg: { sand: ZW.SYNTH_SANDS.dunkel, imprintContrast: 0.12 } }, { name: 'Sandspritzer', cfg: { spray: true } },
+  { name: 'Landung mit Sitzen', cfg: { post: 'sit' } }, { name: 'Kamera wackelt', cfg: { shakePx: 0.5, shiftPx: [2.5, 1.5] } },
+  { name: 'Schräge Kamera', cfg: { camName: 'obliqueFront' } }, { name: 'Wenig Kontrast', cfg: { imprintContrast: 0.07, noise: 4 } }
+];
+let demoIdx = 0;
+
+/* ------------------------------------------------------------------ Bühne */
+const cv = $('cv'), cx = cv.getContext('2d'), stageEl = $('stage');
+const off = document.createElement('canvas'), offx = off.getContext('2d');
+function setStage(name) {
+  S.stage = name; $('idleCard').hidden = name !== 'idle'; $('flowCard').hidden = name === 'idle';
+  $('guideCard').hidden = name !== 'idle' && window.innerWidth < 920;
+  $('calPanel').hidden = name !== 'calib'; $('anPanel').hidden = name !== 'analyze';
+  stageEl.classList.toggle('edit', name === 'calib');
+  const order = { calib: 0, analyze: 1, result: 2 }, cur = order[name];
+  document.querySelectorAll('#steps li').forEach((li, i) => { li.className = i === cur ? 'on' : i < cur ? 'done' : ''; });
+  if (name === 'idle') { $('hud').innerHTML = ''; }
+  if (name === 'idle' || name === 'result') { pipClose(); keepAwake(false); }
+}
+function putImage(rgba, w, h) {
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; stageEl.style.aspectRatio = w + ' / ' + h; }
+  if (off.width !== w || off.height !== h) { off.width = w; off.height = h; }
+  offx.putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer ? rgba : rgba), w, h), 0, 0); cx.drawImage(off, 0, 0);
+}
+const px = () => (cv.width / Math.max(1, cv.clientWidth)); // Bildpunkte je CSS-Pixel
+function hud(items) { $('hud').innerHTML = items.map(i => '<span class="chip ' + (i.c || '') + '">' + esc(i.t) + '</span>').join(''); pip.foot.textContent = items.map(i => i.t).join(' · '); }
+
+/* ------------------------------------------------------------------ Video-Fenster (schwebend, verschiebbar, optional als eigenes Fenster) */
+const pip = { el: $('pip'), cv: $('pipCv'), foot: $('pipFoot'), bar: $('pipBar'), g: $('pipCv').getContext('2d'), on: false, win: null, vid: null, drag: null, title: 'Video', live: false };
+const PIP_W = [150, 240, 340];
+const pipW = () => Math.round(Math.min(window.innerWidth - 24, PIP_W[clamp(cfg.pipSize | 0, 0, 2)] * (window.innerWidth >= 700 ? 1.2 : 1)));
+const pipCanDetach = () => !!(window.documentPictureInPicture && window.documentPictureInPicture.requestWindow) ||
+  !!(document.pictureInPictureEnabled && HTMLCanvasElement.prototype.captureStream && HTMLVideoElement.prototype.requestPictureInPicture);
+function pipMove(x, y, save) {
+  const el = pip.el, w = el.offsetWidth, h = el.offsetHeight, fw = Math.max(0, window.innerWidth - w), fh = Math.max(0, window.innerHeight - h);
+  x = clamp(x, 0, fw); y = clamp(y, 0, fh);
+  el.style.left = x + 'px'; el.style.top = y + 'px'; el.style.right = 'auto'; el.style.bottom = 'auto';
+  if (save) cfg.pipPos = { fx: fw ? x / fw : 1, fy: fh ? y / fh : 1 };
+}
+function pipPlace() {
+  pip.el.style.setProperty('--pip-w', pipW() + 'px');
+  const p = cfg.pipPos;
+  if (p && isFinite(p.fx) && isFinite(p.fy)) pipMove(p.fx * Math.max(0, window.innerWidth - pip.el.offsetWidth), p.fy * Math.max(0, window.innerHeight - pip.el.offsetHeight), false);
+  else { pip.el.style.left = pip.el.style.top = ''; pip.el.style.right = pip.el.style.bottom = ''; }
+}
+function pipOpen(title, live, force) {
+  if (!cfg.pip && !force) return;
+  pip.title = title; pip.live = !!live; pip.on = true;
+  $('pipTitle').textContent = title; pip.el.classList.toggle('live', !!live);
+  pip.el.hidden = !!(pip.win || pip.vid); pipPlace(); $('pipDock').hidden = !pipCanDetach(); $('btnPip').textContent = 'Video-Fenster schließen';
+}
+function pipRestoreNodes() { pip.el.append(pip.cv, pip.foot); }
+function pipAttach() {
+  if (pip.win) { const w = pip.win; pip.win = null; pipRestoreNodes(); try { w.close(); } catch (e) { /* */ } }
+  if (pip.vid) { const v = pip.vid; pip.vid = null; try { v.srcObject = null; } catch (e) { /* */ } try { const r = document.exitPictureInPicture && document.pictureInPictureElement ? document.exitPictureInPicture() : null; if (r && r.catch) r.catch(() => { }); } catch (e) { /* */ } }
+  if (pip.on) pip.el.hidden = false;
+}
+function pipClose() { pipAttach(); pip.on = false; pip.el.hidden = true; $('btnPip').textContent = 'Video-Fenster zeigen'; }
+async function pipDetach() {
+  if (pip.win || pip.vid) { pipAttach(); pipPlace(); return; }
+  try {
+    if (window.documentPictureInPicture && window.documentPictureInPicture.requestWindow) {
+      const ww = Math.round(clamp(pip.el.offsetWidth * 1.4, 280, 520)), hh = Math.round(ww * pip.cv.height / Math.max(1, pip.cv.width)) + 34;
+      const w = await window.documentPictureInPicture.requestWindow({ width: ww, height: hh });
+      const d = w.document, st = d.createElement('style');
+      st.textContent = 'html,body{margin:0;height:100%;background:#0b1514;color:#e8f0ee;font:13px/1.3 system-ui,sans-serif}body{display:flex;flex-direction:column}canvas{display:block;width:100%;height:auto;flex:none;background:#000}.pip-foot{padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}';
+      d.head.appendChild(st); d.body.append(pip.cv, pip.foot); pip.win = w; pip.el.hidden = true;
+      w.addEventListener('pagehide', () => { if (pip.win === w) { pip.win = null; pipRestoreNodes(); if (pip.on) pip.el.hidden = false; } });
+    } else {
+      const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = pip.cv.captureStream(30);
+      await v.play(); await v.requestPictureInPicture(); pip.vid = v; pip.el.hidden = true;
+      v.addEventListener('leavepictureinpicture', () => { if (pip.vid === v) { pip.vid = null; try { v.srcObject = null; } catch (e) { /* */ } if (pip.on) pip.el.hidden = false; } });
+    }
+  } catch (e) { toast('Dieser Browser kann das Video nicht als eigenes Fenster lösen. Das schwebende Fenster bleibt.', 5000); }
+}
+function pipMirror() {
+  if (!pip.on || !cv.width) return;
+  const w = Math.min(cv.width, (pip.win || pip.vid) ? 640 : 480), h = Math.round(w * cv.height / cv.width);
+  if (pip.cv.width !== w || pip.cv.height !== h) { pip.cv.width = w; pip.cv.height = h; }
+  pip.g.drawImage(cv, 0, 0, w, h);
+}
+pip.bar.addEventListener('pointerdown', ev => {
+  if (ev.target.closest('button')) return;
+  const r = pip.el.getBoundingClientRect(); pip.drag = { dx: ev.clientX - r.left, dy: ev.clientY - r.top, id: ev.pointerId };
+  try { pip.bar.setPointerCapture(ev.pointerId); } catch (e) { /* */ } pip.bar.classList.add('grab'); ev.preventDefault();
+});
+pip.bar.addEventListener('pointermove', ev => { if (pip.drag && ev.pointerId === pip.drag.id) pipMove(ev.clientX - pip.drag.dx, ev.clientY - pip.drag.dy, true); });
+const pipDragEnd = () => { if (!pip.drag) return; pip.drag = null; pip.bar.classList.remove('grab'); persist(); };
+pip.bar.addEventListener('pointerup', pipDragEnd); pip.bar.addEventListener('pointercancel', pipDragEnd);
+pip.bar.addEventListener('keydown', ev => {
+  const d = ev.shiftKey ? 48 : 16, m = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[ev.key]; if (!m) return;
+  ev.preventDefault(); const r = pip.el.getBoundingClientRect(); pipMove(r.left + m[0], r.top + m[1], true); persist();
+});
+$('pipClose').onclick = () => pipClose();
+$('pipSize').onclick = () => { cfg.pipSize = (clamp(cfg.pipSize | 0, 0, 2) + 1) % 3; persist(); pipPlace(); };
+$('pipDock').onclick = () => pipDetach();
+$('btnPip').onclick = () => { if (pip.on) pipClose(); else if (S.stage === 'analyze' && S.src) pipOpen(pip.title, pip.live, true); };
+$('cfgPip').addEventListener('change', () => { cfg.pip = $('cfgPip').checked; persist(); if (!cfg.pip && pip.on) pipClose(); });
+window.addEventListener('resize', () => { if (pip.on && !pip.el.hidden) pipPlace(); });
+
+/* Bildschirm wach halten (Live-Aufnahme und Auswertung) */
+const wake = { lock: null, want: false };
+async function keepAwake(on) {
+  wake.want = on;
+  try {
+    if (on && !wake.lock && navigator.wakeLock) {
+      const l = await navigator.wakeLock.request('screen');
+      if (!wake.want) { await l.release(); return; }
+      wake.lock = l; l.addEventListener('release', () => { if (wake.lock === l) wake.lock = null; });
+    } else if (!on && wake.lock) { const l = wake.lock; wake.lock = null; await l.release(); }
+  } catch (e) { /* nicht erlaubt: ignorieren */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wake.want && !wake.lock) keepAwake(true); });
+
+/* ------------------------------------------------------------------ Kalibrierung */
+function lumaOf(rgba, w, h) { const Y = new Float32Array(w * h); for (let i = 0, o = 0; i < Y.length; i++, o += 4) Y[i] = 0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2]; return Y; }
+function defaultQuad(w, h, takeoff) {
+  const x0 = 0.18 * w, x1 = 0.82 * w, yT = 0.42 * h, yB = 0.62 * h, q = [[x0, yB], [x0 + 0.03 * w, yT], [x1 - 0.03 * w, yT], [x1, yB]];
+  return takeoff === 'right' ? [q[3], q[2], q[1], q[0]] : q;
+}
+async function beginCalibration(src) {
+  S.src = src; S.manual = null; S.res = null; S.saved = false; S.chk = null; $('chkOut').textContent = '';
+  pipClose(); setStage('calib'); $('flowCard').hidden = false; hud([{ t: 'Referenzbild wird gelesen' }]);
+  const rgba = await src.first(), w = src.w, h = src.h, Y = lumaOf(rgba, w, h);
+  putImage(rgba, w, h);
+  const c = { moved: new Set(), rgba, w, h, Y, L: cfg.L, W: cfg.W, corners: defaultQuad(w, h, cfg.takeoff), cov: null, sigma: null, snapped: false, conf: 0, detected: false, report: null };
+  S.calib = c;
+  // Wiederverwendung der letzten Kalibrierung, wenn die Kamera unverändert steht
+  if (S.last && S.last.w === w && S.last.h === h && S.last.L === cfg.L && S.last.W === cfg.W && S.last.takeoff === cfg.takeoff && src.kind !== 'synth') {
+    const res = ZW.trackPatches(S.last.patches, Y, w, h, 30), sm = ZW.summarizeShift(res);
+    if (sm.n >= 3 && sm.spread < 2.5 && Math.hypot(sm.dx, sm.dy) < 25) {
+      c.corners = S.last.corners.map(p => [p[0] + sm.dx, p[1] + sm.dy]); c.cov = S.last.cov; c.sigma = S.last.sigma; c.snapped = S.last.snapped; c.reused = true;
+      toast('Kalibrierung der letzten Aufnahme wird verwendet (Kamera unverändert).'); refreshCalib(false); return goAnalyze();
+    }
+  }
+  await tick(); autoDetect();
+}
+function autoDetect(next) {
+  const c = S.calib; if (!c) return;
+  hud([{ t: 'Suche Zone …' }]);
+  if (!next || !c.cands) { c.cands = null; c.candIdx = 0; try { const r = ZW.findZone(c.rgba, c.w, c.h, c.L, c.W, cfg.takeoff); if (r.ok) c.cands = r.cands; } catch (e) { c.cands = null; } }
+  else c.candIdx = (c.candIdx + 1) % c.cands.length;
+  const f = c.cands && c.cands[c.candIdx];
+  if (f) {
+    c.corners = f.corners.map(p => p.slice()); c.cov = f.q.cov; c.sigma = f.q.sigma; c.snapped = true; c.nSides = 4; c.detected = true; c.conf = f.conf;
+  } else if (S.src && S.src.handCorners) {
+    // Simulation: Ecken so setzen, wie ein Nutzer sie mit der Lupe von Hand setzen würde (Streuung 1,5 Bildpunkte)
+    c.corners = S.src.handCorners(1.5); c.detected = false; c.conf = 0; c.snapped = false; c.cov = null; c.moved = new Set([0, 1, 2, 3]); c.simHand = true;
+    refreshCalib(true); return;
+  } else { c.corners = defaultQuad(c.w, c.h, cfg.takeoff); c.detected = false; c.conf = 0; c.snapped = false; c.cov = null; }
+  refreshCalib(false);
+}
+function refreshCalib(doSnap) {
+  const c = S.calib; if (!c) return;
+  if (doSnap && $('snapTgl').checked) {
+    const q = ZW.refineQuad(c.Y, c.w, c.h, c.corners, { tapSigma: c.detected ? 6 : 10 });
+    if (q.okSides >= 3 && q.status.every(s => s === 'line')) { c.corners = q.corners; c.cov = q.cov; c.sigma = q.sigma; c.snapped = true; c.nSides = q.okSides; }
+    else { c.snapped = false; c.cov = null; c.nSides = q.okSides; }
+  } else if (doSnap) { c.snapped = false; c.cov = null; }
+  const world = [[0, 0], [0, c.W], [c.L, c.W], [c.L, 0]];
+  S.cal = ZW.makeCalibration(c.corners, world, c.w, c.h, { xLine: 0, clickSigmaPx: c.snapped ? 0.45 : 2.0, cov8: c.snapped ? c.cov : null, sigSys: 0.35 });
+  c.report = S.cal ? ZW.calibrationReport(S.cal) : null;
+  renderCalib();
+}
+function qualityOf(r) {
+  if (!r) return { lvl: 'bad', t: 'Zone nicht berechenbar' };
+  const worst = Math.max(...r.u95.map(x => x.u95cm));
+  return worst <= 5 ? { lvl: 'good', t: 'Gut' } : worst <= 10 ? { lvl: 'warn', t: 'Mittel' } : { lvl: 'bad', t: 'Grob' };
+}
+function renderCalib() {
+  const c = S.calib, r = c.report; if (!c) return;
+  const q = qualityOf(r);
+  let msg;
+  if (c.reused) msg = 'Kalibrierung übernommen.';
+  else if (c.snapped) msg = 'Zone erkannt und an den Linien eingerastet (' + (c.nSides || 4) + ' von 4 Seiten). Die rote Linie muss an der Absprunglinie liegen, sonst unten „links/rechts“ umstellen. Ziehe eine Ecke, falls etwas nicht stimmt.';
+  else if (c.simHand) msg = 'Simulation: Die Ecken wurden so gesetzt, wie du sie mit der Lupe von Hand setzen würdest (Streuung etwa 1,5 Bildpunkte).';
+  else if (c.detected) msg = 'Zone erkannt, aber die Linien sind nicht klar zu sehen. Ziehe die Ecken genau auf die Eckpunkte der Markierung.';
+  else msg = 'Die Zone wurde nicht automatisch gefunden. Ziehe die vier Ecken auf die Eckpunkte deiner Markierung. Die Lupe zeigt dir die Stelle.';
+  $('calMsg').textContent = msg;
+  const bars = $('calBars'); bars.innerHTML = '';
+  if (r) r.u95.forEach(u => {
+    const lvl = u.u95cm <= 5 ? 'good' : u.u95cm <= 10 ? 'warn' : 'bad', col = 'var(--' + lvl + ')';
+    const d = document.createElement('div'); d.className = 'b'; d.innerHTML = '<span>' + nf(u.X, 1) + ' m</span><div class="t"><i style="width:' + clamp(u.u95cm / 20, 0.04, 1) * 100 + '%;background:' + col + '"></i></div><span>± ' + Math.max(1, Math.round(u.u95cm)) + ' cm</span>'; bars.appendChild(d);
+  });
+  $('calNote').textContent = r ? ('Streuung durch die Perspektive allein, 95 %. Ein Bildpunkt entspricht etwa ' + nf(r.cmPerPx, 1) + ' cm.') : '';
+  const chip = $('calChip'); chip.hidden = false; chip.className = 'chip ' + q.lvl; chip.innerHTML = '<i></i>Kalibrierung: ' + q.t;
+  const confirmed = c.snapped || c.reused || (c.moved && c.moved.size >= 4);
+  $('btnGo').disabled = !r || !confirmed;
+  if (r && !confirmed) $('calMsg').textContent += ' Zum Starten alle vier Ecken auf die Markierung ziehen (noch ' + (4 - (c.moved ? c.moved.size : 0)) + ').';
+  drawCalib();
+}
+function drawCalib() {
+  const c = S.calib; if (!c) return;
+  putImage(c.rgba, c.w, c.h);
+  const k = px(), g = cx, cs = c.corners;
+  g.lineJoin = 'round'; g.lineCap = 'round';
+  // Zone
+  g.beginPath(); cs.forEach((p, i) => (i ? g.lineTo(p[0] + 0.5, p[1] + 0.5) : g.moveTo(p[0] + 0.5, p[1] + 0.5))); g.closePath();
+  g.fillStyle = 'rgba(242,194,48,.14)'; g.fill(); g.lineWidth = 2 * k; g.strokeStyle = '#f2c230'; g.stroke();
+  // Absprunglinie (Seite 0)
+  g.beginPath(); g.moveTo(cs[0][0] + 0.5, cs[0][1] + 0.5); g.lineTo(cs[1][0] + 0.5, cs[1][1] + 0.5); g.lineWidth = 4 * k; g.strokeStyle = '#ff5a4f'; g.stroke();
+  // Meterstriche entlang der langen Seiten (aus der Kalibrierung)
+  if (S.cal) {
+    g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 1.5 * k;
+    for (let X = 0.5; X < c.L - 0.01; X += 0.5) {
+      const a = ZW.worldToImg(S.cal, X, 0), b = ZW.worldToImg(S.cal, X, c.W), whole = Math.abs(X - Math.round(X)) < 1e-6;
+      g.beginPath(); g.moveTo(a[0] + 0.5, a[1] + 0.5); g.lineTo(b[0] + 0.5, b[1] + 0.5); g.globalAlpha = whole ? 0.9 : 0.4; g.stroke(); g.globalAlpha = 1;
+    }
+  }
+  g.fillStyle = '#ff5a4f'; g.font = '600 ' + Math.round(13 * k) + 'px system-ui,sans-serif';
+  const mid = [(cs[0][0] + cs[1][0]) / 2, (cs[0][1] + cs[1][1]) / 2]; g.textAlign = 'center'; g.fillText('Absprunglinie', mid[0], Math.min(c.h - 6 * k, Math.max(16 * k, Math.min(cs[0][1], cs[1][1]) - 10 * k)));
+  // Griffe
+  cs.forEach((p, i) => {
+    g.beginPath(); g.arc(p[0] + 0.5, p[1] + 0.5, 11 * k, 0, 7); g.fillStyle = i === S.drag ? '#ffffff' : 'rgba(10,107,104,.9)'; g.fill(); g.lineWidth = 2.5 * k; g.strokeStyle = '#fff'; g.stroke();
+    g.beginPath(); g.arc(p[0] + 0.5, p[1] + 0.5, 2 * k, 0, 7); g.fillStyle = i === S.drag ? '#0a6b68' : '#fff'; g.fill();
+  });
+  if (S.chk) { g.beginPath(); g.moveTo(S.chk.x - 12 * k, S.chk.y); g.lineTo(S.chk.x + 12 * k, S.chk.y); g.moveTo(S.chk.x, S.chk.y - 12 * k); g.lineTo(S.chk.x, S.chk.y + 12 * k); g.lineWidth = 3 * k; g.strokeStyle = '#4de3d8'; g.stroke(); }
+  const q = qualityOf(c.report);
+  hud([{ t: c.snapped ? 'Linien eingerastet' : 'Ecken von Hand', c: c.snapped ? 'good' : 'warn' }, { t: 'Zone ' + nf(c.L, 2) + ' × ' + nf(c.W, 2) + ' m' }, { t: 'Genauigkeit ' + q.t.toLowerCase(), c: q.lvl }]);
+}
+// Ziehen der Ecken mit Lupe
+function evPos(e) { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * cv.width / r.width - 0.5, y: (e.clientY - r.top) * cv.height / r.height - 0.5, cx: e.clientX - r.left, cy: e.clientY - r.top, rw: r.width, rh: r.height }; }
+function drawLoupe(p, x, y) {
+  const L = $('loupe'), lx = L.getContext('2d'), c = S.calib, R = 14; L.style.display = 'block';
+  lx.imageSmoothingEnabled = false; lx.fillStyle = '#000'; lx.fillRect(0, 0, 224, 224);
+  lx.drawImage(off, Math.round(x) - R, Math.round(y) - R, 2 * R, 2 * R, 0, 0, 224, 224);
+  lx.strokeStyle = 'rgba(255,90,79,.95)'; lx.lineWidth = 2; lx.beginPath(); lx.moveTo(112, 92); lx.lineTo(112, 132); lx.moveTo(92, 112); lx.lineTo(132, 112); lx.stroke();
+  const above = p.cy > 140; L.style.left = clamp(p.cx - 56, 4, p.rw - 116) + 'px'; L.style.top = (above ? Math.max(4, p.cy - 150) : Math.min(p.rh - 116, p.cy + 46)) + 'px';
+}
+cv.addEventListener('pointerdown', e => {
+  if (S.stage === 'calib') {
+    const p = evPos(e), c = S.calib; if (!c) return;
+    if (S.chkMode) {
+      S.chk = { x: p.x, y: p.y }; S.chkMode = false; checkPoint(); drawCalib(); return;
+    }
+    let best = -1, bd = 1e9;
+    c.corners.forEach((q, i) => { const d = Math.hypot((q[0] - p.x) / cv.width * p.rw, (q[1] - p.y) / cv.height * p.rh); if (d < bd) { bd = d; best = i; } });
+    if (bd < 46) { S.drag = best; (c.moved || (c.moved = new Set())).add(best); cv.setPointerCapture(e.pointerId); e.preventDefault(); c.corners[best] = [p.x, p.y]; drawCalib(); drawLoupe(p, p.x, p.y); }
+  }
+});
+cv.addEventListener('pointermove', e => {
+  if (S.drag < 0) return; const p = evPos(e), c = S.calib; c.corners[S.drag] = [clamp(p.x, 2, c.w - 3), clamp(p.y, 2, c.h - 3)]; drawCalib(); drawLoupe(p, c.corners[S.drag][0], c.corners[S.drag][1]);
+});
+const endDrag = () => { if (S.drag < 0) return; S.drag = -1; $('loupe').style.display = 'none'; S.calib.snapped = false; S.calib.cov = null; refreshCalib(true); if (S.chk) checkPoint(); };
+cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
+$('btnRedetect').onclick = () => { const c = S.calib; if (c.cands && c.cands.length > 1) { autoDetect(true); toast('Anderer Kandidat (' + (c.candIdx + 1) + ' von ' + c.cands.length + ').'); } else { c.corners = defaultQuad(c.w, c.h, cfg.takeoff); autoDetect(); } };
+$('snapTgl').onchange = () => refreshCalib(true);
+$('btnCheckPt').onclick = () => { S.chkMode = true; toast('Tippe jetzt die Marke im Bild an.'); };
+$('inChk').addEventListener('input', () => checkPoint());
+function checkPoint() {
+  const out = $('chkOut'); if (!S.chk || !S.cal) { out.textContent = ''; return; }
+  const w = ZW.imgToWorld(S.cal, S.chk.x, S.chk.y), soll = num($('inChk').value);
+  if (!isFinite(soll)) { out.textContent = 'Gemessen: ' + fmtM(w[0]) + '. Trage den Maßband-Abstand ein, um die Abweichung zu sehen.'; return; }
+  const d = (w[0] - soll) * 100; S.chkDev = d;
+  out.innerHTML = 'Gemessen ' + fmtM(w[0]) + ', Maßband ' + fmtM(soll) + '. Abweichung <b>' + (d >= 0 ? '+' : '') + nf(d, 1) + ' cm</b> ' + (Math.abs(d) <= 3 ? '(passt)' : Math.abs(d) <= 6 ? '(grenzwertig, Marke oder Ecken genauer setzen)' : '(zu groß: Ecken, Zonenmaße oder Marke prüfen)');
+}
+
+/* ------------------------------------------------------------------ Analyse */
+const PHASES = ['bg', 'jump', 'land', 'sand'];
+function setPhase(p) { const i = PHASES.indexOf(p); document.querySelectorAll('#anPhase span').forEach(s => { const j = PHASES.indexOf(s.dataset.p); s.className = j < i ? 'done' : j === i ? 'on' : ''; }); }
+$('btnGo').onclick = () => goAnalyze();
+$('btnCancel1').onclick = () => resetAll(); $('btnCancel2').onclick = () => { S.cancel = true; };
+async function goAnalyze() {
+  if (S.busy) return; const c = S.calib, src = S.src; if (!c || !src || !S.cal) return;
+  S.busy = true; S.cancel = false; S.manual = null; S.fix = false;
+  // Kalibrierung für spätere Aufnahmen merken (bei unveränderter Kamera)
+  const calUsed = S.cal; S.last = { w: c.w, h: c.h, L: c.L, W: c.W, takeoff: cfg.takeoff, corners: c.corners.map(p => p.slice()), cov: c.cov, sigma: c.sigma, snapped: c.snapped, patches: ZW.extractPatches(c.Y, c.w, c.h, c.corners, 14) };
+  setStage('analyze'); setPhase('bg'); $('anBar').style.width = '0%'; $('anMsg').textContent = 'Das Video wird auf diesem Gerät ausgewertet. Es wird nichts hochgeladen.';
+  $('btnStopLive').hidden = src.kind !== 'live';
+  keepAwake(true); pipOpen(src.kind === 'live' ? 'Live-Bild' : src.kind === 'synth' ? 'Simulation' : 'Video', src.kind === 'live');
+  const t0 = performance.now();
+  try {
+    const an = new ZW.Analyzer(calUsed, { fps: src.fps, mode: cfg.mode, nBg: Math.max(5, Math.round(src.fps * 0.3)), ring: Math.max(10, Math.round(src.fps * 0.6)), refPatches: S.last.patches, refSearch: 30, maxSec: 40 });
+    let k = 0, lastDraw = 0, state = null;
+    const total = src.count;
+    while (k < total) {
+      if (S.cancel) break;
+      const rgba = await src.frame(k); if (src.kind === 'live') an.o.fps = src.fps;
+      state = an.addFrame(rgba, src.w, src.h); k++;
+      if (k - lastDraw >= (pip.on ? 1 : 3) || k === 1) {
+        lastDraw = k; putImage(rgba, src.w, src.h); drawAnalysisOverlay(state, calUsed); pipMirror();
+        $('anBar').style.width = (src.kind === 'live' ? Math.min(95, (k / (src.fps * 12)) * 100) : (k / total) * 100) + '%';
+        setPhase(!an.ready ? 'bg' : state.landed ? 'sand' : state.jumped ? 'land' : 'jump');
+        $('anMsg').textContent = !an.ready ? 'Referenzbild der leeren Grube wird aufgenommen.' : state.landed ? 'Landung erkannt. Warte, bis die Grube frei ist.' : state.jumped ? 'Sprung erkannt. Verfolge den Springer bis zur Landung.' : 'Warte auf den Sprung.';
+        await tick();
+      }
+      if (an.ready && k > src.fps && an.stopReady()) break;
+    }
+    if (S.cancel) { S.busy = false; toast('Abgebrochen.'); return resetAll(); }
+    setPhase('sand'); $('anBar').style.width = '100%'; $('anMsg').textContent = 'Sandabdruck wird ausgewertet …'; await tick(); await tick();
+    const res = an.finish(); res.msTotal = performance.now() - t0; res.frames = k; res.msPerFrame = res.msTotal / Math.max(1, k); res.srcName = src.name; res.imgW = src.w; res.imgH = src.h;
+    if (src.kind === 'live') stopLive();
+    S.res = res; S.busy = false; showResult(res);
+  } catch (err) {
+    S.busy = false; console.error(err); toast('Die Auswertung ist fehlgeschlagen: ' + (err && err.message ? err.message : err), 6000); if (src.kind === 'live') stopLive(); setStage('idle');
+  }
+}
+function drawAnalysisOverlay(st, cal) {
+  const g = cx, k = px();
+  if (cal) { g.beginPath(); cal.imgPts.forEach((p, i) => (i ? g.lineTo(p[0] + 0.5, p[1] + 0.5) : g.moveTo(p[0] + 0.5, p[1] + 0.5))); g.closePath(); g.lineWidth = 1.5 * k; g.strokeStyle = 'rgba(242,194,48,.8)'; g.stroke(); }
+  if (st && st.bbox) { const b = st.bbox; g.lineWidth = 2 * k; g.strokeStyle = st.landed ? '#4de3d8' : st.jumped ? '#ff9f43' : '#ffffff'; g.strokeRect(b[0] * 2, b[1] * 2, (b[2] - b[0] + 1) * 2, (b[3] - b[1] + 1) * 2); }
+  hud([{ t: st && st.landed ? 'Landung erkannt' : st && st.jumped ? 'Sprung erkannt' : 'Bereit', c: st && st.jumped ? 'good' : '' }, { t: st && st.present ? 'Springer verfolgt' : 'Kein Springer im Bild' }]);
+}
+function resetAll() {
+  S.busy = false; S.cancel = false; if (S.src) { S.src.dispose && S.src.dispose(); } S.src = null; S.calib = null; S.res = null; S.drag = -1; $('loupe').style.display = 'none';
+  $('resCard').hidden = true; setStage('idle'); stopLive();
+}
+
+/* ------------------------------------------------------------------ Ergebnis */
+const GRADE = {
+  gut: { cls: 'good', t: 'Zuverlässig', d: 'Kontrast, Zone und Abdruck sind eindeutig. Erwartet wird eine Abweichung von höchstens etwa ± 5 cm.' },
+  mittel: { cls: 'warn', t: 'Mit Vorbehalt', d: 'Das Ergebnis ist brauchbar. Bei einer Wertung bitte mit dem Maßband gegenprüfen.' },
+  unsicher: { cls: 'bad', t: 'Unsicher, bitte nachmessen', d: 'Die App kann den Landepunkt nicht sicher bestimmen. Der Wert ist gerundet und nur ein Anhaltspunkt.' }
+};
+function currentValue() {
+  const r = S.res; if (!r || !r.ok) return null;
+  if (S.manual) return { dist: S.manual.X, u95: S.manual.u95, grade: S.manual.grade, Y: S.manual.Y, X: S.manual.X, manual: true };
+  const mode = S.modeShown || r.mode, dist = mode === 'nearest' ? r.nearestM : r.firstM;
+  const Xl = (mode === 'nearest' ? r.chosen.nearest : r.chosen.first), Yl = mode === 'nearest' ? r.chosen.nearestY : r.chosen.firstY;
+  return { dist, u95: r.uncertainty.u95, grade: r.grade, X: Xl, Y: Yl, manual: false, mode };
+}
+function showResult(res) {
+  S.modeShown = res.mode || cfg.mode; S.manual = null; S.view = 'top'; S.fix = false; setStage('result'); setSeg(['vwTop', 'vwOrig'], 'vwTop');
+  $('resCard').hidden = false; $('resSim').hidden = S.src.kind !== 'synth'; renderResult();
+  $('flowCard').hidden = true; // Bühne ausblenden, Ergebnis steht im Mittelpunkt
+  $('steps').parentElement.hidden = true;
+  setTimeout(() => $('resCard').scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+}
+function renderResult() {
+  const r = S.res, v = currentValue(); $('flowCard').hidden = true;
+  const ver = $('resVerdict'), dist = $('resDist'), u = $('resU'), notes = $('resNotes');
+  notes.innerHTML = ''; $('btnFlip').hidden = !r.dirMismatch || (S.src && S.src.kind === 'live');
+  const addNote = (lvl, text) => { const li = document.createElement('li'); li.className = lvl; li.innerHTML = (lvl === 'info' ? ICON.info : ICON.warn) + '<span>' + esc(text) + '</span>'; notes.appendChild(li); };
+  r.notes.forEach(n => addNote(n.level, n.text));
+  if (!r.ok && !r.afterRGBA) {
+    dist.innerHTML = '<span style="font-size:.42em">Keine Messung</span>'; u.textContent = ''; ver.className = 'verdict bad'; ver.innerHTML = ICON.bad + '<div><b>Die Aufnahme konnte nicht ausgewertet werden</b><span>Bitte die Hinweise unten beachten und den Sprung erneut aufnehmen.</span></div>';
+    $('ruler').hidden = true; $('stage2').hidden = true; $('cv2Hint').textContent = ''; $('btnFix').hidden = true; $('btnMode').hidden = true; $('resKv').innerHTML = ''; $('btnSave').disabled = true; return;
+  }
+  $('ruler').hidden = false; $('stage2').hidden = false; $('btnSave').disabled = !r.ok && !S.manual; $('btnFix').hidden = false;
+  if (!v) { // kein automatischer Wert, aber Bild vorhanden: nur manuell
+    dist.innerHTML = '<span style="font-size:.42em">Kein Abdruck erkannt</span>'; u.textContent = 'Setze den Landepunkt von Hand im Bild.'; ver.className = 'verdict bad'; ver.innerHTML = ICON.bad + '<div><b>Landepunkt nicht gefunden</b><span>Tippe unten auf „Landepunkt korrigieren“ und dann auf den Abdruck.</span></div>';
+    $('btnMode').hidden = true; drawRuler(null); drawResultView(); fillKv(); return;
+  }
+  const g = v.manual && v.grade ? v.grade : v.grade, G = GRADE[g] || GRADE.unsicher, f = ZW.formatResult(v.dist, v.u95, g);
+  dist.innerHTML = (f.approx ? '<small>ca.</small>' : '') + '<span>' + nf(f.cm / 100, 2) + '</span><small>m</small>'; u.textContent = f.uText + ' (95 %)' + (v.manual ? ', Landepunkt von Hand gesetzt' : '');
+  ver.className = 'verdict ' + G.cls; ver.innerHTML = (g === 'gut' ? ICON.ok : ICON.bad) + '<div><b>' + G.t + '</b><span>' + esc(G.d) + '</span></div>';
+  const both = r.firstM !== undefined && Math.abs(r.firstM - r.nearestM) > 0.04;
+  $('btnMode').hidden = !both || v.manual; if (both) $('btnMode').textContent = (S.modeShown === 'nearest' ? 'Erster Bodenkontakt zeigen (' + fmtM(r.firstM) + ')' : 'Nächster Abdruck zeigen (' + fmtM(r.nearestM) + ')');
+  drawRuler(v); drawResultView(); fillKv(); updateRefOut();
+}
+function fillKv() {
+  const r = S.res, kv = $('resKv'), rows = [];
+  if (r.ok) {
+    rows.push(['Erster Bodenkontakt', fmtM(r.firstM)], ['Nächster Abdruck', fmtM(r.nearestM)], ['Unsicherheit gesamt (95 %)', '± ' + nf(r.uncertainty.u95 * 100, 1) + ' cm']);
+    const p = r.uncertainty.parts; rows.push(['… Perspektive', nf(2 * p.geometrie * 100, 1) + ' cm'], ['… Abdruckkante', nf(2 * p.kante * 100, 1) + ' cm'], ['… Kamerabewegung', nf(2 * p.kamera * 100, 1) + ' cm'], ['… Kontrast', nf(2 * p.kontrast * 100, 1) + ' cm'], ['Auflösung am Landepunkt', nf(r.uncertainty.cmPerPxX, 1) + ' cm je Bildpunkt']);
+  }
+  if (r.events) rows.push(['Flugzeit', nf((r.events.tLanding - r.events.tTakeoff), 2) + ' s']);
+  rows.push(['Bildrate der Auswertung', nf(r.fps, 0) + ' Bilder/s'], ['Ausgewertete Bilder', String(r.frames)], ['Rechenzeit', nf(r.msTotal / 1000, 1) + ' s (' + nf(r.msPerFrame, 0) + ' ms je Bild)'], ['Bildgröße', r.imgW + ' × ' + r.imgH]);
+  kv.innerHTML = rows.map(x => '<dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd>').join('');
+}
+function drawRuler(v) {
+  const c = $('ruler'), g = c.getContext('2d'), W = c.width, H = c.height, css = getComputedStyle(document.documentElement);
+  const tapeC = css.getPropertyValue('--tape').trim() || '#f2c230', ink = '#161205', red = '#c0352f';
+  g.clearRect(0, 0, W, H); const maxM = v ? Math.max(2, Math.ceil(v.dist + 0.6)) : 4, x0 = 24, x1 = W - 24, sx = X => x0 + (x1 - x0) * X / maxM;
+  g.fillStyle = tapeC; g.fillRect(0, 34, W, 100);
+  g.fillStyle = ink; g.textBaseline = 'alphabetic';
+  for (let cm = 0; cm <= maxM * 100; cm += 5) {
+    const X = cm / 100, x = sx(X), m = cm % 100 === 0, h5 = cm % 50 === 0, h10 = cm % 10 === 0;
+    const len = m ? 46 : h5 ? 34 : h10 ? 24 : 13; g.fillRect(x - (m ? 1.5 : 0.75), 34, m ? 3 : 1.5, len);
+    if (m) { g.font = '700 30px "Barlow Condensed", Arial Narrow, sans-serif'; g.textAlign = 'center'; g.fillText(String(cm / 100), x, 112); }
+  }
+  g.font = '600 20px Barlow, system-ui, sans-serif'; g.textAlign = 'right'; g.fillText('m', W - 6, 128);
+  if (v) {
+    const f = ZW.formatResult(v.dist, v.u95, v.grade), xv = sx(f.cm / 100), xa = sx(Math.max(0, v.dist - v.u95)), xb = sx(v.dist + v.u95);
+    g.fillStyle = 'rgba(192,53,47,.28)'; g.fillRect(xa, 34, Math.max(3, xb - xa), 100);
+    g.fillStyle = red; g.fillRect(xv - 2.5, 14, 5, 128); g.beginPath(); g.moveTo(xv - 12, 0); g.lineTo(xv + 12, 0); g.lineTo(xv, 18); g.closePath(); g.fill();
+  }
+  g.fillStyle = red; g.fillRect(sx(0) - 2.5, 28, 5, 112);
+  g.fillStyle = ink; g.font = '600 18px Barlow, system-ui, sans-serif'; g.textAlign = 'left'; g.fillText('Absprunglinie', sx(0) + 8, 156);
+}
+
+/* Draufsicht / Originalbild */
+const cv2 = $('cv2'), c2 = cv2.getContext('2d');
+let topCache = null;
+function drawResultView() {
+  const r = S.res, v = currentValue(); if (!r.afterRGBA) return;
+  const cal = r.cal, w = r.imgW, h = r.imgH;
+  if (S.view === 'orig') { drawOriginal(r, v); return; }
+  const gd = r.grid || { x0: -0.3, x1: cal.worldPts[2][0] + 1, y0: -0.5, y1: cal.worldPts[1][1] + 0.5, res: 0.01 };
+  if (!topCache || topCache.r !== r) { topCache = { r, td: ZW.renderTopDown(cal, r.afterRGBA, w, h, r.shift, gd) }; }
+  const td = topCache.td, res = gd.res, X0 = -0.45, X1 = Math.min(gd.x1, Math.max(((v ? v.X : cal.worldPts[2][0] / 2) + 1.1), 2.2)), sx0 = Math.max(0, Math.round((X0 - gd.x0) / res)), sx1 = Math.min(td.w, Math.round((X1 - gd.x0) / res));
+  const cw = sx1 - sx0, chh = td.h; cv2.width = cw; cv2.height = chh; $('stage2').style.aspectRatio = cw + ' / ' + chh;
+  const tmp = document.createElement('canvas'); tmp.width = td.w; tmp.height = td.h; tmp.getContext('2d').putImageData(new ImageData(td.data, td.w, td.h), 0, 0);
+  c2.imageSmoothingEnabled = true; c2.drawImage(tmp, sx0, 0, cw, chh, 0, 0, cw, chh);
+  const imp = r.imprint, X2px = X => (X - gd.x0) / res - sx0, Y2px = Y => (Y - gd.y0) / res;
+  if (imp && r.contacts) { // Abdruckflächen
+    const ov = document.createElement('canvas'); ov.width = imp.nx; ov.height = imp.ny; const ox = ov.getContext('2d'), id = ox.createImageData(imp.nx, imp.ny), chosenId = r.chosenId;
+    for (let o = 0; o < imp.labels.length; o++) { const l = imp.labels[o]; if (!l) continue; const hit = l === chosenId, p = o * 4; id.data[p] = hit ? 77 : 255; id.data[p + 1] = hit ? 227 : 176; id.data[p + 2] = hit ? 216 : 60; id.data[p + 3] = hit ? 120 : 90; }
+    ox.putImageData(id, 0, 0); c2.drawImage(ov, sx0, 0, cw, chh, 0, 0, cw, chh);
+  }
+  const k = cw / Math.max(1, cv2.clientWidth), px1 = 1.6 * k;
+  // Zone
+  c2.strokeStyle = 'rgba(242,194,48,.9)'; c2.lineWidth = px1; const wp = cal.worldPts; c2.beginPath(); [wp[0], wp[1], wp[2], wp[3]].forEach((p, i) => (i ? c2.lineTo(X2px(p[0]), Y2px(p[1])) : c2.moveTo(X2px(p[0]), Y2px(p[1])))); c2.closePath(); c2.stroke();
+  // Absprunglinie
+  c2.strokeStyle = '#ff5a4f'; c2.lineWidth = 3 * k; c2.beginPath(); c2.moveTo(X2px(0), 0); c2.lineTo(X2px(0), chh); c2.stroke();
+  // Teilstriche
+  c2.fillStyle = '#fff'; c2.font = '600 ' + Math.round(12 * k) + 'px system-ui,sans-serif'; c2.textAlign = 'center'; c2.strokeStyle = 'rgba(255,255,255,.75)'; c2.lineWidth = 1 * k;
+  for (let X = 0.5; X * res * 100 < 1e9 && X <= gd.x1; X += 0.5) { const xx = X2px(X); if (xx < 0 || xx > cw) continue; const whole = Math.abs(X - Math.round(X)) < 1e-6; c2.beginPath(); c2.moveTo(xx, chh); c2.lineTo(xx, chh - (whole ? 10 : 5) * k); c2.stroke(); if (whole) c2.fillText(nf(X, 0) + ' m', xx, chh - 14 * k); }
+  if (v) {
+    const lx = X2px(v.X), ly = clamp(Y2px(v.Y === undefined ? (cal.worldPts[1][1] / 2) : v.Y), 8 * k, chh - 8 * k);
+    c2.fillStyle = 'rgba(77,227,216,.22)'; c2.fillRect(X2px(v.X - v.u95), 0, Math.max(2, X2px(v.X + v.u95) - X2px(v.X - v.u95)), chh);
+    c2.strokeStyle = '#4de3d8'; c2.lineWidth = 2.5 * k; c2.beginPath(); c2.moveTo(lx, 0); c2.lineTo(lx, chh); c2.stroke();
+    c2.strokeStyle = '#fff'; c2.lineWidth = 2.5 * k; c2.beginPath(); c2.moveTo(X2px(0), ly); c2.lineTo(lx, ly); c2.stroke();
+    c2.beginPath(); c2.arc(lx, ly, 7 * k, 0, 7); c2.fillStyle = '#4de3d8'; c2.fill(); c2.lineWidth = 2.5 * k; c2.strokeStyle = '#fff'; c2.stroke();
+    const f = ZW.formatResult(v.dist, v.u95, v.grade), label = (f.approx ? 'ca. ' : '') + nf(f.cm / 100, 2) + ' m'; c2.font = '700 ' + Math.round(16 * k) + 'px system-ui,sans-serif'; const tw = c2.measureText(label).width + 14 * k, tx = clamp((X2px(0) + lx) / 2, tw / 2 + 4, cw - tw / 2 - 4), ty = ly > chh / 2 ? ly - 18 * k : ly + 22 * k;
+    c2.fillStyle = 'rgba(8,16,15,.82)'; c2.fillRect(tx - tw / 2, ty - 16 * k, tw, 22 * k); c2.fillStyle = '#fff'; c2.textAlign = 'center'; c2.fillText(label, tx, ty);
+  }
+  (r.otherContacts || []).forEach(o => { const xx = X2px(o.X), yy = Y2px(o.Y); if (xx < 0 || xx > cw) return; c2.strokeStyle = '#ffb03c'; c2.lineWidth = 2 * k; c2.beginPath(); c2.moveTo(xx - 5 * k, yy - 5 * k); c2.lineTo(xx + 5 * k, yy + 5 * k); c2.moveTo(xx + 5 * k, yy - 5 * k); c2.lineTo(xx - 5 * k, yy + 5 * k); c2.stroke(); });
+  topCache.geo = { sx0, res, gd, cw, chh };
+  $('cv2Hint').textContent = S.fix ? 'Tippe auf die der Absprunglinie nächste Kante des Abdrucks.' : 'Türkis: gewerteter Abdruck. Orange: weitere Abdrücke. Rot: Absprunglinie. Das türkise Band zeigt die Unsicherheit.';
+}
+function drawOriginal(r, v) {
+  const w = r.imgW, h = r.imgH; cv2.width = w; cv2.height = h; $('stage2').style.aspectRatio = w + ' / ' + h; topCache = topCache || {};
+  const tmp = document.createElement('canvas'); tmp.width = w; tmp.height = h; tmp.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.afterRGBA), w, h), 0, 0); c2.drawImage(tmp, 0, 0);
+  const cal = r.cal, k = w / Math.max(1, cv2.clientWidth); c2.lineWidth = 2 * k;
+  const wp = cal.worldPts; c2.strokeStyle = 'rgba(242,194,48,.9)'; c2.beginPath(); cal.imgPts.forEach((p, i) => (i ? c2.lineTo(p[0] + r.shift[0] + 0.5, p[1] + r.shift[1] + 0.5) : c2.moveTo(p[0] + r.shift[0] + 0.5, p[1] + r.shift[1] + 0.5))); c2.closePath(); c2.stroke();
+  const P = (X, Y) => { const q = ZW.worldToImg(cal, X, Y); return [q[0] + r.shift[0] + 0.5, q[1] + r.shift[1] + 0.5]; };
+  const a = P(0, wp[0][1]), b = P(0, wp[1][1]); c2.strokeStyle = '#ff5a4f'; c2.lineWidth = 4 * k; c2.beginPath(); c2.moveTo(a[0], a[1]); c2.lineTo(b[0], b[1]); c2.stroke();
+  if (v) { const y0 = wp[0][1], y1 = wp[1][1], p0 = P(v.X, y0), p1 = P(v.X, y1), pm = P(v.X, v.Y === undefined ? (y0 + y1) / 2 : v.Y), t0 = P(0, v.Y === undefined ? (y0 + y1) / 2 : v.Y);
+    c2.strokeStyle = '#4de3d8'; c2.lineWidth = 3 * k; c2.beginPath(); c2.moveTo(p0[0], p0[1]); c2.lineTo(p1[0], p1[1]); c2.stroke(); c2.strokeStyle = '#fff'; c2.beginPath(); c2.moveTo(t0[0], t0[1]); c2.lineTo(pm[0], pm[1]); c2.stroke();
+    c2.beginPath(); c2.arc(pm[0], pm[1], 6 * k, 0, 7); c2.fillStyle = '#4de3d8'; c2.fill(); c2.strokeStyle = '#fff'; c2.lineWidth = 2 * k; c2.stroke(); }
+  $('cv2Hint').textContent = 'Originalbild nach der Landung mit eingezeichneter Zone, Absprunglinie und Landepunkt.';
+}
+$('vwTop').onclick = () => { S.view = 'top'; setSeg(['vwTop', 'vwOrig'], 'vwTop'); drawResultView(); };
+$('vwOrig').onclick = () => { S.view = 'orig'; S.fix = false; setSeg(['vwTop', 'vwOrig'], 'vwOrig'); drawResultView(); };
+$('btnMode').onclick = () => { S.modeShown = S.modeShown === 'nearest' ? 'first' : 'nearest'; S.manual = null; renderResult(); };
+$('btnFix').onclick = () => { if (S.view !== 'top') { S.view = 'top'; setSeg(['vwTop', 'vwOrig'], 'vwTop'); } S.fix = !S.fix; $('btnFix').textContent = S.fix ? 'Korrigieren beenden' : 'Landepunkt korrigieren'; drawResultView(); };
+cv2.addEventListener('pointerdown', e => {
+  if (!S.fix || S.view !== 'top' || !topCache || !topCache.geo) return;
+  const r = S.res, g = topCache.geo, b = cv2.getBoundingClientRect(), x = (e.clientX - b.left) * cv2.width / b.width, y = (e.clientY - b.top) * cv2.height / b.height;
+  const X = g.gd.x0 + (x + g.sx0) * g.res, Y = g.gd.y0 + y * g.res, p = r.uncertainty ? r.uncertainty.parts : { geometrie: 0.03, kamera: 0.01, referenz: 0 };
+  const u95 = 2 * Math.hypot(p.geometrie, p.kamera, p.referenz || 0, 0.015, 0.012);
+  S.manual = { X, Y, u95, grade: u95 <= 0.10 ? 'mittel' : 'unsicher' }; S.fix = false; $('btnFix').textContent = 'Landepunkt korrigieren'; renderResult(); toast('Landepunkt von Hand gesetzt.');
+});
+$('btnFlip').onclick = async () => {
+  cfg.takeoff = cfg.takeoff === 'left' ? 'right' : 'left'; persist(); syncCfgUi();
+  const c = S.calib; if (!c) return; c.corners = [c.corners[3], c.corners[2], c.corners[1], c.corners[0]]; c.cov = null; c.snapped = false; S.last = null;
+  if (S.src && S.src.restart) { await S.src.restart(); } $('resCard').hidden = true; $('flowCard').hidden = false; $('steps').parentElement.hidden = false; setStage('calib'); refreshCalib(true); toast('Absprunglinie getauscht. Prüfe die Zone und starte die Auswertung neu.');
+};
+function updateRefOut() {
+  const v = currentValue(), ref = num($('inRef').value), out = $('refOut'); if (!v || !isFinite(ref)) { out.textContent = ''; return; }
+  const d = (v.dist - ref) * 100; out.innerHTML = 'Abweichung zum Maßband: <b>' + (d >= 0 ? '+' : '') + nf(d, 1) + ' cm</b> ' + (Math.abs(d) <= 5 ? '(innerhalb ± 5 cm)' : '(außerhalb ± 5 cm)');
+}
+$('inRef').addEventListener('input', updateRefOut);
+$('btnAgain').onclick = () => { resetAll(); window.scrollTo(0, 0); };
+$('btnSave').onclick = () => {
+  const v = currentValue(); if (!v || S.saved) { if (S.saved) toast('Dieser Sprung ist schon gespeichert.'); return; }
+  const ref = num($('inRef').value), f = ZW.formatResult(v.dist, v.u95, v.grade);
+  const j = { t: Date.now(), m: f.cm / 100, u: Math.round(v.u95 * 1000) / 10, g: v.grade, mode: v.manual ? 'manuell' : (S.modeShown || 'first'), ref: isFinite(ref) ? ref : null, name: $('inName').value.trim(), sim: S.src && S.src.kind === 'synth', truth: S.src && S.src.truth ? (S.modeShown === 'nearest' ? S.src.truth.firstX : S.src.truth.firstX) : null };
+  cfg.jumps.unshift(j); cfg.jumps = cfg.jumps.slice(0, 300); persist(); S.saved = true; updateCount(); toast('Sprung gespeichert.'); $('inRef').value = ''; $('inName').value = '';
+};
+function updateCount() { $('jumpCount').textContent = cfg.jumps.length ? '(' + cfg.jumps.length + ')' : ''; }
+
+/* ------------------------------------------------------------------ Sprungliste & Validierung */
+function renderJumps() {
+  const box = $('jumpList');
+  if (!cfg.jumps.length) { box.innerHTML = '<div class="empty">Noch keine Sprünge gespeichert.<br>Miss einen Sprung und tippe auf „Sprung speichern“.</div>'; return; }
+  const rows = cfg.jumps.map((j, i) => {
+    const d = j.ref !== null && j.ref !== undefined ? (j.m - j.ref) * 100 : null, cls = j.g === 'gut' ? 'good' : j.g === 'mittel' ? 'warn' : 'bad';
+    const dt = new Date(j.t), ds = dt.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ' + dt.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    return '<tr><td class="num">' + (cfg.jumps.length - i) + '</td><td>' + esc(j.name || ds) + (j.sim ? ' <span class="sim">Sim</span>' : '') + '</td><td class="num"><b>' + nf(j.m, 2) + ' m</b></td><td class="num">± ' + nf(j.u, 0) + '</td><td><span class="chip ' + cls + '">' + (j.g === 'gut' ? 'zuverlässig' : j.g) + '</span></td><td class="num">' + (j.ref != null ? nf(j.ref, 2) + ' m' : '–') + '</td><td class="num">' + (d !== null ? (d >= 0 ? '+' : '') + nf(d, 1) + ' cm' : '–') + '</td><td><button class="btn sm ghost" data-del="' + i + '" aria-label="Sprung löschen">×</button></td></tr>';
+  }).join('');
+  box.innerHTML = '<div class="tablewrap"><table><thead><tr><th class="num">Nr.</th><th>Name</th><th class="num">Weite</th><th class="num">± cm</th><th>Güte</th><th class="num">Maßband</th><th class="num">Diff.</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  box.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => { cfg.jumps.splice(+b.dataset.del, 1); persist(); updateCount(); renderJumps(); }));
+}
+$('btnClear').onclick = async () => { if (!cfg.jumps.length) return; const ok = await modal('<h2 style="margin:0 0 6px">Liste leeren?</h2><p class="muted">Alle ' + cfg.jumps.length + ' gespeicherten Sprünge werden gelöscht.</p>', [{ label: 'Abbrechen', value: false }, { label: 'Löschen', value: true, primary: true }]); if (ok) { cfg.jumps = []; persist(); updateCount(); renderJumps(); } };
+$('btnCsv').onclick = async () => {
+  const head = 'Nr;Datum;Name;Weite_m;Unsicherheit_cm;Güte;Wertung;Massband_m;Abweichung_cm;Simulation';
+  const lines = cfg.jumps.slice().reverse().map((j, i) => [i + 1, new Date(j.t).toISOString().slice(0, 16).replace('T', ' '), (j.name || '').replace(/;/g, ','), nf(j.m, 2), nf(j.u, 0), j.g, j.mode, j.ref != null ? nf(j.ref, 2) : '', j.ref != null ? nf((j.m - j.ref) * 100, 1) : '', j.sim ? 'ja' : ''].join(';'));
+  const text = [head].concat(lines).join('\n');
+  await modal('<h2 style="margin:0 0 8px">Sprungliste</h2><textarea id="csvTa" readonly>' + esc(text) + '</textarea>', [{ label: 'Schließen', value: 0 }, { label: 'Kopieren', value: 1, primary: true }]).then(async v => { if (v) { try { await navigator.clipboard.writeText(text); toast('Kopiert.'); } catch (e) { toast('Kopieren nicht möglich. Text im Feld markieren und kopieren.'); } } });
+};
+function renderCheck() {
+  const real = cfg.jumps.filter(j => !j.sim && j.ref != null), sim = cfg.jumps.filter(j => j.sim), box = $('valStats'), plot = $('valPlot');
+  if (!real.length) { box.innerHTML = '<div class="empty">Noch keine Vergleichswerte.<br>Trage beim Ergebnis den Maßband-Wert ein und speichere den Sprung.' + (sim.length ? '<br><span class="small">' + sim.length + ' simulierte Sprünge zählen hier nicht.</span>' : '') + '</div>'; plot.innerHTML = ''; return; }
+  const d = real.map(j => (j.m - j.ref) * 100), n = d.length, mean = d.reduce((a, b) => a + b, 0) / n, sd = n > 1 ? Math.sqrt(d.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1)) : 0, mae = d.reduce((a, b) => a + Math.abs(b), 0) / n, mx = Math.max(...d.map(Math.abs)), in5 = d.filter(x => Math.abs(x) <= 5).length;
+  box.innerHTML = '<div class="stat"><div><b>' + n + '</b><span>Vergleiche</span></div><div><b>' + nf(mae, 1) + '</b><span>Mittel |Diff.| cm</span></div><div><b>' + (mean >= 0 ? '+' : '') + nf(mean, 1) + '</b><span>Mittel Diff. cm</span></div><div><b>' + nf(sd, 1) + '</b><span>Streuung cm</span></div><div><b>' + in5 + ' / ' + n + '</b><span>innerhalb ± 5 cm</span></div><div><b>' + nf(mx, 1) + '</b><span>Größte Diff. cm</span></div></div>' + (n < 10 ? '<p class="small muted" style="margin-top:10px">Mit weniger als 10 Vergleichen sind Mittelwert und Streuung noch wenig aussagekräftig.</p>' : '');
+  const W = 560, H = 150, pad = 28, lim = Math.max(10, Math.ceil(mx / 5) * 5), sx = v => pad + (W - 2 * pad) * (v + lim) / (2 * lim);
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto" role="img" aria-label="Abweichungen vom Maßband in cm"><rect x="' + sx(-5) + '" y="14" width="' + (sx(5) - sx(-5)) + '" height="80" fill="var(--good-soft)"/>';
+  for (let v = -lim; v <= lim; v += 5) svg += '<line x1="' + sx(v) + '" y1="94" x2="' + sx(v) + '" y2="' + (v % 10 === 0 ? 102 : 98) + '" stroke="var(--muted)"/>' + (v % 10 === 0 ? '<text x="' + sx(v) + '" y="118" font-size="12" text-anchor="middle" fill="var(--muted)">' + (v > 0 ? '+' : '') + v + '</text>' : '');
+  svg += '<line x1="' + sx(0) + '" y1="14" x2="' + sx(0) + '" y2="94" stroke="var(--ink)" stroke-width="1.5"/><line x1="' + pad + '" y1="94" x2="' + (W - pad) + '" y2="94" stroke="var(--muted)"/>';
+  const sorted = d.map((v, i) => ({ v, g: real[i].g })).sort((a, b) => a.v - b.v), rows = {};
+  sorted.forEach(o => { const key = Math.round(o.v * 2) / 2, c = rows[key] = (rows[key] || 0) + 1; const col = o.g === 'gut' ? 'var(--good)' : o.g === 'mittel' ? 'var(--warn)' : 'var(--bad)'; svg += '<circle cx="' + sx(clamp(o.v, -lim, lim)) + '" cy="' + (88 - (c - 1) * 13) + '" r="5.5" fill="' + col + '" stroke="var(--surface)" stroke-width="1.5"/>'; });
+  svg += '<text x="' + W / 2 + '" y="142" font-size="12" text-anchor="middle" fill="var(--muted)">Abweichung (App minus Maßband) in cm. Grünes Band: ± 5 cm.</text></svg>'; plot.innerHTML = svg;
+}
+
+/* ------------------------------------------------------------------ Eingaben starten */
+async function startWithFile(file) {
+  if (!file || S.busy) return;
+  try {
+    resetAll(); $('flowCard').hidden = false; setStage('calib'); $('steps').parentElement.hidden = false; $('calPanel').hidden = true; hud([{ t: 'Video wird geöffnet …' }]); cv.width = 640; cv.height = 360; cx.fillStyle = '#0b1211'; cx.fillRect(0, 0, 640, 360);
+    const src = await openVideoFile(file); S.sim = false; await beginCalibration(src);
+  } catch (e) { console.error(e); toast(e.message || 'Das Video konnte nicht geöffnet werden.', 6000); resetAll(); }
+}
+$('btnMeasure').onclick = () => { $('fileRec').value = ''; $('fileRec').click(); };
+$('btnPick').onclick = () => { $('filePick').value = ''; $('filePick').click(); };
+$('fileRec').addEventListener('change', e => startWithFile(e.target.files && e.target.files[0]));
+$('filePick').addEventListener('change', e => startWithFile(e.target.files && e.target.files[0]));
+$('btnDemo').onclick = async () => {
+  if (S.busy) return; const preset = DEMOS[demoIdx++ % DEMOS.length];
+  try { resetAll(); $('steps').parentElement.hidden = false; const src = makeSynthSource(preset); S.sim = true; S.last = null; await beginCalibrationSim(src, preset); } catch (e) { console.error(e); toast('Demo fehlgeschlagen: ' + e.message, 5000); resetAll(); }
+};
+async function beginCalibrationSim(src, preset) {
+  // Demo: Kalibrierung wie in der App, aber mit den Zonenmaßen der Simulation
+  const sceneL = src.truth ? 4 : cfg.L; cfg.L = 4; cfg.W = 1; cfg.takeoff = 'left'; syncCfgUi();
+  hud([{ t: 'Simulation: ' + preset.name }]); await beginCalibration(src);
+}
+
+/* ------------------------------------------------------------------ Live-Kamera (nur wo der Browser sie freigibt) */
+function stopLive() { if (S.live) { try { S.live.stream.getTracks().forEach(t => t.stop()); } catch (e) { /* */ } cancelAnimationFrame(S.live.raf); S.live = null; } }
+// Live-Kamera nicht verfügbar: Grund nennen und gleich den Weg über die Kamera-App anbieten
+async function liveBlocked(why) {
+  let embedded = false; try { embedded = window.self !== window.top; } catch (e) { embedded = true; }
+  const txt = why === 'none' ? 'Auf diesem Gerät wurde keine Kamera gefunden.'
+    : embedded ? 'In dieser eingebetteten Ansicht sperrt der Browser den Zugriff auf die Kamera. Das lässt sich in der App nicht einschalten. Für das Live-Bild muss die Seite als eigene Webseite über https geöffnet werden.'
+    : why === 'api' ? 'Dieser Browser gibt die Kamera nur bei einer sicheren Adresse (https) frei. Die Datei direkt vom Gerät zu öffnen genügt dafür nicht.'
+    : 'Der Zugriff auf die Kamera wurde nicht erlaubt. Erlaube ihn in den Einstellungen des Browsers für diese Seite und tippe dann erneut auf „Live-Kamera“.';
+  const go = await modal('<h3 style="margin:0 0 8px">Live-Bild nicht möglich</h3><p style="margin:0 0 8px">' + esc(txt) + '</p><p style="margin:0">Du kannst trotzdem sofort messen: Die Kamera-App nimmt den Sprung auf, die Auswertung startet danach direkt hier.</p>',
+    [{ label: 'Schließen', value: false }, { label: 'Mit Kamera-App aufnehmen', value: true, primary: true }]);
+  if (go) { $('fileRec').value = ''; $('fileRec').click(); }
+}
+async function startLive() {
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return liveBlocked('api');
+  let stream; try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); }
+  catch (e) { return liveBlocked(e && e.name === 'NotFoundError' ? 'none' : 'denied'); }
+  resetAll(); keepAwake(true); const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = stream; await v.play().catch(() => { });
+  await new Promise(r => { if (v.videoWidth) r(); else v.onloadedmetadata = r; });
+  const k = Math.min(1, cfg.res / Math.max(v.videoWidth, v.videoHeight)), W = Math.round(v.videoWidth * k / 2) * 2, H = Math.round(v.videoHeight * k / 2) * 2;
+  const can = document.createElement('canvas'); can.width = W; can.height = H; const g = can.getContext('2d', { willReadFrequently: true });
+  S.live = { stream, v, can, g, W, H, raf: 0 };
+  $('flowCard').hidden = false; $('steps').parentElement.hidden = false; setStage('calib'); $('calPanel').hidden = true; $('idleCard').hidden = true;
+  // Vorschau mit automatischer Zonenerkennung
+  let lastDet = 0, quad = null, conf = 0;
+  const loop = ts => {
+    if (!S.live || S.stage !== 'calib' || S.calib) return;
+    g.drawImage(v, 0, 0, W, H); const id = g.getImageData(0, 0, W, H); putImage(id.data, W, H);
+    if (ts - lastDet > 1400) { lastDet = ts; try { const r = ZW.detectZone(id.data, W, H, cfg.L, cfg.W); if (r.ok && r.cands[0].conf >= 0.35) { quad = ZW.orientQuad(r.cands[0].corners, cfg.takeoff); conf = r.cands[0].conf; } else { quad = null; } } catch (e) { quad = null; } }
+    if (quad) { cx.beginPath(); quad.forEach((p, i) => (i ? cx.lineTo(p[0], p[1]) : cx.moveTo(p[0], p[1]))); cx.closePath(); cx.lineWidth = 3 * px(); cx.strokeStyle = '#f2c230'; cx.stroke(); }
+    hud([{ t: quad ? 'Zone erkannt' : 'Zone suchen: Kamera so halten, dass die Markierung im Bild ist', c: quad ? 'good' : 'warn' }]);
+    S.live.raf = requestAnimationFrame(loop);
+  };
+  S.live.raf = requestAnimationFrame(loop);
+  const btn = document.createElement('button'); btn.className = 'btn primary'; btn.id = 'btnFreeze'; btn.type = 'button'; btn.textContent = 'Zone übernehmen'; btn.style.marginTop = '12px'; btn.style.width = '100%';
+  const cancel = document.createElement('button'); cancel.className = 'btn ghost'; cancel.type = 'button'; cancel.textContent = 'Abbrechen'; cancel.style.marginTop = '8px'; cancel.style.width = '100%';
+  const holder = document.createElement('div'); holder.id = 'liveBtns'; holder.appendChild(btn); holder.appendChild(cancel); stageEl.parentElement.appendChild(holder);
+  cancel.onclick = () => { holder.remove(); resetAll(); };
+  btn.onclick = async () => {
+    holder.remove(); cancelAnimationFrame(S.live.raf); g.drawImage(v, 0, 0, W, H); const first = g.getImageData(0, 0, W, H).data;
+    const src = { kind: 'live', w: W, h: H, fps: 20, native: 20, count: Infinity, name: 'Live-Kamera', _t: 0, _n: 0, _t0: 0,
+      async first() { return first; },
+      async frame() { const now = performance.now(); if (this._n === 0) this._t0 = now; const target = this._t0 + this._n * 50; if (target > now) await sleep(target - now); this._n++; g.drawImage(v, 0, 0, W, H); const el = (performance.now() - this._t0) / 1000; if (this._n > 10) this.fps = clamp(this._n / el, 6, 30); return g.getImageData(0, 0, W, H).data; },
+      async restart() { }, dispose() { } };
+    $('btnStopLive').onclick = () => { S.stopLive = true; src.count = src._n + 1; };
+    await beginCalibration(src);
+  };
+}
+$('btnLive').onclick = () => startLive();
+
+/* ------------------------------------------------------------------ Testlauf auf dem Gerät */
+$('btnSelf').onclick = async () => {
+  if (S.busy) return; const out = $('selfOut'); out.textContent = 'Läuft …'; $('btnSelf').disabled = true; S.busy = true;
+  try {
+    const rows = [];
+    for (const preset of [DEMOS[0], DEMOS[1], DEMOS[4]]) {
+      const src = makeSynthSource(preset), t0 = performance.now(), first = await src.first(), w = src.w, h = src.h, Y = lumaOf(first, w, h);
+      const world = [[0, 0], [0, 1], [4, 1], [4, 0]], truthCal = src.sceneCal || null;
+      // Ecken aus der Szene (grob angetippt), dann wie in der App einrasten lassen
+      const sc = new ZW.SynthScene(Object.assign({ w, h, seed: 7 }, preset.cfg)), cp = sc.calibration(0, 1, false), r0 = ZW.mulberry32(5);
+      const taps = cp.img.map(p => [p[0] + ZW.gauss(r0) * 4, p[1] + ZW.gauss(r0) * 4]), q = ZW.refineQuad(Y, w, h, taps);
+      const snapped = q.okSides >= 3 && q.status.every(s => s === 'line'), pts = snapped ? q.corners : taps;
+      const cal = ZW.makeCalibration(pts, cp.world, w, h, { xLine: 0, clickSigmaPx: snapped ? 0.45 : 2, cov8: snapped ? q.cov : null, sigSys: 0.35 });
+      const scene = new ZW.SynthScene(Object.assign({ w, h, seed: 7 }, preset.cfg)), fps = scene.S.fps;
+      const an = new ZW.Analyzer(cal, { fps, nBg: Math.max(5, Math.round(fps * 0.3)), ring: Math.max(10, Math.round(fps * 0.6)), refPatches: ZW.extractPatches(Y, w, h, cal.imgPts, 14) });
+      let nfr = 0; for (let i = 0; i < scene.total; i++) { an.addFrame(scene.frame(i), w, h); nfr++; if (i % 6 === 0) await tick(); }
+      const res = an.finish(), sec = (performance.now() - t0) / 1000;
+      rows.push({ name: preset.name, ok: res.ok, d: res.ok ? res.distanceM : null, truth: scene.truth.firstX, grade: res.grade, u: res.ok ? res.uncertainty.u95 * 100 : null, sec, nfr });
+    }
+    out.innerHTML = '<div class="tablewrap"><table><thead><tr><th>Fall</th><th class="num">Messung</th><th class="num">Wahr</th><th class="num">Diff.</th><th>Güte</th></tr></thead><tbody>' + rows.map(r => '<tr><td>' + esc(r.name) + '</td><td class="num">' + (r.ok ? nf(r.d, 2) + ' m' : '–') + '</td><td class="num">' + nf(r.truth, 2) + ' m</td><td class="num">' + (r.ok ? ((r.d - r.truth) * 100 >= 0 ? '+' : '') + nf((r.d - r.truth) * 100, 1) + ' cm' : '–') + '</td><td>' + esc(r.grade) + '</td></tr>').join('') + '</tbody></table></div><p class="small muted" style="margin-top:8px">Simulierte Videos mit 640 × 360 Bildpunkten. Rechenzeit gesamt ' + nf(rows.reduce((a, r) => a + r.sec, 0), 1) + ' s für ' + rows.reduce((a, r) => a + r.nfr, 0) + ' Bilder, also ' + nf(1000 * rows.reduce((a, r) => a + r.sec, 0) / rows.reduce((a, r) => a + r.nfr, 0), 0) + ' ms je Bild einschließlich Erzeugung der Szene.</p>';
+    window.__selfTest = rows;
+  } catch (e) { console.error(e); out.textContent = 'Testlauf fehlgeschlagen: ' + e.message; }
+  S.busy = false; $('btnSelf').disabled = false;
+};
+
+/* ------------------------------------------------------------------ Start */
+function init() {
+  syncCfgUi(); updateCount(); setStage('idle');
+  $('liveNote').textContent = 'Das Live-Bild braucht eine eigene Webseite mit https. In eingebetteten Ansichten (etwa in der Claude-App) ist die Kamera gesperrt. Dann nimmt „Sprung messen“ mit der Kamera-App auf und wertet danach sofort aus.';
+  window.addEventListener('resize', () => { if (S.stage === 'calib' && S.calib) drawCalib(); });
+  window.__app = { S, cfg, ZW, startWithFile, makeSynthSource, DEMOS, goAnalyze, refreshCalib };
+}
+init();
+})();

@@ -1,0 +1,207 @@
+<div class="wrap">
+  <header class="top">
+    <div class="mark" aria-hidden="true">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 17h18M3 17v-4M8 17v-2.5M13 17v-4M18 17v-2.5M21 17v-4"/><path d="M5 7l3-3 3 3M8 4v8" opacity=".0"/></svg>
+    </div>
+    <div>
+      <h1>Zonenweitsprung AI</h1>
+      <small>Sprungweite per Smartphone-Video, lokal im Browser</small>
+    </div>
+    <div class="sp"></div>
+    <span class="chip" id="calChip" hidden></span>
+  </header>
+
+  <!-- ============ Tab: Messen ============ -->
+  <main id="tab-measure" role="tabpanel">
+    <div class="grid two">
+      <div class="col">
+        <!-- Start -->
+        <section class="card" id="idleCard">
+          <button class="btn tape big" id="btnMeasure" type="button">
+            <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2.5"/><path d="M16 10.5l5-3v9l-5-3"/></svg>
+            Sprung messen
+          </button>
+          <p class="muted small" id="measureHint" style="margin:10px 2px 12px">Öffnet die Kamera. Nach der Aufnahme wertet die App das Video direkt auf diesem Gerät aus.</p>
+          <div class="row stretch">
+            <button class="btn" id="btnLive" type="button">Live-Kamera</button>
+            <button class="btn" id="btnPick" type="button">Video aus Galerie</button>
+            <button class="btn ghost" id="btnDemo" type="button">Demo-Sprung <span class="sim">Simulation</span></button>
+          </div>
+        </section>
+
+        <!-- Ablauf: Bühne -->
+        <section class="card" id="flowCard" hidden>
+          <ol class="steps" id="steps">
+            <li data-s="calib">1 Zone prüfen</li><li data-s="analyze">2 Auswertung</li><li data-s="result">3 Ergebnis</li>
+          </ol>
+          <div class="stage" id="stage">
+            <canvas id="cv"></canvas>
+            <canvas id="loupe" width="224" height="224"></canvas>
+            <div class="hud" id="hud"></div>
+          </div>
+
+          <!-- Kalibrierung -->
+          <div id="calPanel" hidden>
+            <p class="small muted" id="calMsg" style="margin:12px 0 8px"></p>
+            <div class="row" style="gap:14px 18px">
+              <div class="field"><label id="lblTake">Absprunglinie liegt</label>
+                <div class="seg" role="group" aria-labelledby="lblTake"><button type="button" id="takeL" aria-pressed="true">links</button><button type="button" id="takeR" aria-pressed="false">rechts</button></div>
+              </div>
+              <div class="field" style="width:104px"><label for="inL">Länge (m)</label><input id="inL" type="text" inputmode="decimal" autocomplete="off" value="4"></div>
+              <div class="field" style="width:104px"><label for="inW">Breite (m)</label><input id="inW" type="text" inputmode="decimal" autocomplete="off" value="1"></div>
+            </div>
+            <div class="row" style="margin-top:12px">
+              <button class="btn sm" id="btnRedetect" type="button">Zone neu erkennen</button>
+              <label class="toggle small" style="min-height:40px"><input type="checkbox" id="snapTgl" checked> Linien automatisch einrasten</label>
+            </div>
+            <h3>Erwartete Genauigkeit</h3>
+            <div class="bars" id="calBars"></div>
+            <p class="small muted" id="calNote" style="margin:8px 0 0"></p>
+            <details class="set" style="margin-top:14px">
+              <summary style="font-size:16px">Perspektive prüfen (optional)</summary>
+              <p class="small muted" style="margin-top:8px">Lege eine Marke (Kegel, Klebepunkt) auf den Boden an einen genau gemessenen Abstand zur Absprunglinie. Tippe sie im Bild an. Die App zeigt, wie weit ihr Messwert abweicht.</p>
+              <div class="row"><button class="btn sm" id="btnCheckPt" type="button">Prüfpunkt im Bild setzen</button>
+                <div class="field" style="width:130px"><label for="inChk">Abstand laut Maßband (m)</label><input id="inChk" type="text" inputmode="decimal" autocomplete="off" placeholder="3,00"></div></div>
+              <p class="small" id="chkOut" style="margin:8px 0 0"></p>
+            </details>
+            <div class="row" style="margin-top:14px"><button class="btn primary" id="btnGo" type="button" style="flex:1 1 220px">Auswertung starten</button><button class="btn ghost" id="btnCancel1" type="button">Abbrechen</button></div>
+          </div>
+
+          <!-- Analyse -->
+          <div id="anPanel" hidden>
+            <div class="bar" style="margin-top:14px"><i id="anBar"></i></div>
+            <div class="phase" id="anPhase"><span data-p="bg">Referenzbild</span><span data-p="jump">Sprung erkennen</span><span data-p="land">Landung</span><span data-p="sand">Sandabdruck</span></div>
+            <p class="small muted" id="anMsg" style="margin:10px 0 0"></p>
+            <div class="row" style="margin-top:12px"><button class="btn ghost" id="btnCancel2" type="button">Abbrechen</button><button class="btn sm" id="btnStopLive" type="button" hidden>Aufnahme beenden</button><button class="btn sm ghost" id="btnPip" type="button">Video-Fenster</button></div>
+          </div>
+        </section>
+
+        <!-- Ergebnis -->
+        <section class="card result" id="resCard" hidden>
+          <div class="row" style="justify-content:space-between"><h2 style="margin:0">Ergebnis</h2><span id="resSim" class="sim" hidden>Simulation</span></div>
+          <div class="dist" id="resDist"></div>
+          <div class="u" id="resU"></div>
+          <div class="verdict" id="resVerdict"></div>
+          <ul class="notes" id="resNotes"></ul>
+          <h3>Messstrecke</h3>
+          <canvas class="ruler" id="ruler" width="900" height="172"></canvas>
+          <h3>Draufsicht mit Abdrücken</h3>
+          <div class="seg" style="margin-bottom:8px"><button type="button" id="vwTop" aria-pressed="true">Draufsicht</button><button type="button" id="vwOrig" aria-pressed="false">Originalbild</button></div>
+          <div class="stage" id="stage2" style="aspect-ratio:auto"><canvas id="cv2"></canvas></div>
+          <p class="small muted" id="cv2Hint" style="margin:8px 0 0"></p>
+          <div class="row" style="margin-top:10px"><button class="btn sm" id="btnFix" type="button">Landepunkt korrigieren</button><button class="btn sm" id="btnMode" type="button">Wertung wechseln</button><button class="btn sm" id="btnFlip" type="button" hidden>Absprunglinie tauschen und neu auswerten</button></div>
+          <h3>Vergleich mit Maßband</h3>
+          <div class="row" style="align-items:flex-end">
+            <div class="field" style="width:150px"><label for="inRef">Maßband-Wert (m)</label><input id="inRef" type="text" inputmode="decimal" autocomplete="off" placeholder="3,55"></div>
+            <div class="field" style="flex:1 1 140px"><label for="inName">Name / Notiz (optional)</label><input id="inName" type="text" maxlength="40" placeholder="z. B. Mia, 6b"></div>
+          </div>
+          <p class="small" id="refOut" style="margin:8px 0 0"></p>
+          <div class="row" style="margin-top:12px"><button class="btn primary" id="btnSave" type="button" style="flex:1 1 200px">Sprung speichern</button><button class="btn" id="btnAgain" type="button">Nächster Sprung</button></div>
+          <details class="set" style="margin-top:16px"><summary style="font-size:16px">Messdetails</summary><dl class="kv" id="resKv" style="margin-top:10px"></dl></details>
+        </section>
+      </div>
+
+      <div class="col">
+        <section class="card guide" id="guideCard">
+          <h2>Aufstellen</h2>
+          <svg viewBox="0 0 360 200" role="img" aria-label="Skizze: Kamera seitlich der Grube, Zone mit Absprunglinie">
+            <rect x="0" y="0" width="360" height="200" fill="var(--surface-2)"/>
+            <rect x="10" y="74" width="92" height="52" fill="var(--bad)" opacity=".28"/>
+            <rect x="102" y="74" width="248" height="52" fill="var(--tape)" opacity=".35"/>
+            <rect x="102" y="86" width="190" height="28" fill="none" stroke="var(--ink)" stroke-width="2" stroke-dasharray="1 0"/>
+            <line x1="102" y1="82" x2="102" y2="118" stroke="var(--bad)" stroke-width="3"/>
+            <text x="104" y="70" font-size="11" fill="var(--ink)" font-family="var(--f-body)" font-weight="600">Absprunglinie</text>
+            <g stroke="var(--ink)" stroke-width="1"><line x1="102" y1="132" x2="292" y2="132"/><line x1="102" y1="129" x2="102" y2="135"/><line x1="197" y1="130" x2="197" y2="134"/><line x1="292" y1="129" x2="292" y2="135"/></g>
+            <text x="170" y="146" font-size="11" fill="var(--ink)" font-family="var(--f-body)">Zone, z. B. 4 m</text>
+            <g transform="translate(190 176)"><rect x="-13" y="-9" width="26" height="18" rx="4" fill="var(--accent)"/><circle cx="0" cy="0" r="5" fill="var(--bg)"/></g>
+            <path d="M190 166 L110 112 M190 166 L290 112" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="4 4" fill="none"/>
+            <text x="176" y="180" font-size="11" fill="var(--ink)" font-family="var(--f-body)" font-weight="600" text-anchor="end">Kamera seitlich, 1,5 bis 2 m hoch</text>
+          </svg>
+          <ol class="small">
+            <li>Zone als Rechteck mit Klebeband oder Kreide markieren. Die kurze Seite an der Absprunglinie ist der Nullpunkt.</li>
+            <li>Smartphone quer halten oder aufstellen, 4 bis 7 m seitlich, Kamera ruhig. Die ganze Zone und der Anlauf müssen im Bild sein.</li>
+            <li>Aufnahme starten, solange die Grube noch leer ist. Erst stoppen, wenn der Springer die Grube verlassen hat.</li>
+            <li>Landung nicht harken oder abtreten, bis die Auswertung fertig ist.</li>
+          </ol>
+          <p class="small muted" id="liveNote" style="margin:0"></p>
+        </section>
+
+        <details class="card set" id="setupCard" open>
+          <summary>Einstellungen</summary>
+          <div class="row" style="margin-top:12px;gap:14px 18px">
+            <div class="field" style="width:104px"><label for="cfgL">Länge (m)</label><input id="cfgL" type="text" inputmode="decimal" autocomplete="off" value="4"></div>
+            <div class="field" style="width:104px"><label for="cfgW">Breite (m)</label><input id="cfgW" type="text" inputmode="decimal" autocomplete="off" value="1"></div>
+          </div>
+          <h3>Wertung</h3>
+          <div class="seg" role="group" aria-label="Wertung"><button type="button" id="modeFirst" aria-pressed="true">Erster Bodenkontakt</button><button type="button" id="modeNear" aria-pressed="false">Nächster Abdruck</button></div>
+          <p class="small muted" style="margin:8px 0 0">Nach Wettkampfregel zählt meist der Abdruck, der der Absprunglinie am nächsten liegt. Die App zeigt beide Werte, sobald sie sich unterscheiden.</p>
+          <h3>Bildgröße der Auswertung</h3>
+          <div class="seg" role="group" aria-label="Auflösung"><button type="button" data-res="640" aria-pressed="false">Schnell</button><button type="button" data-res="960" aria-pressed="true">Standard</button><button type="button" data-res="1280" aria-pressed="false">Genau</button></div>
+          <p class="small muted" style="margin:8px 0 0">Mehr Bildpunkte messen genauer, brauchen aber länger.</p>
+          <h3>Video-Fenster</h3>
+          <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgPip" checked> Video beim Messen in einem schwebenden Fenster zeigen</label>
+          <p class="small muted" style="margin:8px 0 0">Das Fenster lässt sich verschieben und in der Größe ändern. Wo der Browser es erlaubt, kann es als eigenes Fenster neben anderen Apps laufen. Bei der Live-Aufnahme bleibt der Bildschirm an.</p>
+        </details>
+      </div>
+    </div>
+  </main>
+
+  <!-- ============ Tab: Sprünge ============ -->
+  <main id="tab-jumps" role="tabpanel" hidden>
+    <section class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0">Sprünge</h2><div class="row"><button class="btn sm" id="btnCsv" type="button">Als Text kopieren</button><button class="btn sm ghost" id="btnClear" type="button">Liste leeren</button></div></div>
+      <div id="jumpList"></div>
+    </section>
+  </main>
+
+  <!-- ============ Tab: Genauigkeit ============ -->
+  <main id="tab-check" role="tabpanel" hidden>
+    <div class="grid two">
+      <div class="col">
+        <section class="card">
+          <h2>Abweichung vom Maßband</h2>
+          <p class="small muted">Jeder Sprung, bei dem du das Maßband-Ergebnis einträgst, geht hier ein. Das Ziel der App ist ± 5 cm. Ob sie es auf deinem Platz erreicht, zeigen diese Zahlen.</p>
+          <div id="valStats"></div>
+          <div id="valPlot" style="margin-top:14px"></div>
+        </section>
+      </div>
+      <div class="col">
+        <section class="card">
+          <h2>Wie die App prüft</h2>
+          <ul class="small" style="margin:0;padding-left:18px;display:grid;gap:8px">
+            <li>Die Zone dient als Referenz. Aus den vier Ecken entsteht die Perspektivkorrektur, die Unsicherheit wird dabei per Zufallsstreuung der Ecken berechnet.</li>
+            <li>Der Landepunkt ist die der Absprunglinie nächste Kante des Abdrucks im Sand. Er wird aus dem Vorher-Nachher-Vergleich der Grube bestimmt, nicht aus der Körperhaltung.</li>
+            <li>Ist der Kontrast schwach, die Zone schlecht erkannt oder der Abdruck mehrdeutig, wird das Ergebnis gerundet oder als unsicher markiert.</li>
+          </ul>
+        </section>
+        <section class="card" id="devCard">
+          <h2>Testlauf auf diesem Gerät</h2>
+          <p class="small muted">Berechnet einen simulierten Sprung mit bekannter Weite durch dieselbe Auswertung wie echte Videos. So siehst du, wie schnell dein Gerät rechnet und wie nah das Ergebnis an der Wahrheit liegt.</p>
+          <div class="row"><button class="btn" id="btnSelf" type="button">Testlauf starten</button></div>
+          <div id="selfOut" class="small" style="margin-top:10px"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+
+<nav class="tabs" aria-label="Bereiche"><div class="in" role="tablist">
+  <button type="button" role="tab" data-tab="measure" aria-selected="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17h18M3 17v-4M8 17v-2.5M13 17v-4M18 17v-2.5M21 17v-4"/></svg>Messen</button>
+  <button type="button" role="tab" data-tab="jumps" aria-selected="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>Sprünge <span id="jumpCount"></span></button>
+  <button type="button" role="tab" data-tab="check" aria-selected="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>Genauigkeit</button>
+</div></nav>
+
+<input type="file" id="fileRec" accept="video/*" capture="environment" hidden>
+<input type="file" id="filePick" accept="video/*" hidden>
+<div id="pip" class="pip" hidden role="group" aria-label="Video-Fenster">
+  <div class="pip-bar" id="pipBar" tabindex="0" aria-label="Video-Fenster verschieben. Pfeiltasten bewegen es.">
+    <span class="pip-dot" aria-hidden="true"></span><span class="pip-title" id="pipTitle">Video</span><span class="sp"></span>
+    <button type="button" class="pip-btn" id="pipDock" aria-label="Als eigenes Fenster lösen" title="Als eigenes Fenster lösen" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="5" rx="1" fill="currentColor"/></svg></button>
+    <button type="button" class="pip-btn" id="pipSize" aria-label="Fenstergröße ändern" title="Größe ändern"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg></button>
+    <button type="button" class="pip-btn" id="pipClose" aria-label="Video-Fenster schließen" title="Schließen"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <canvas id="pipCv" width="320" height="180"></canvas>
+  <div class="pip-foot" id="pipFoot" aria-live="off"></div>
+</div>
+<div id="modalRoot"></div>
+<div id="toastRoot" aria-live="polite"></div>

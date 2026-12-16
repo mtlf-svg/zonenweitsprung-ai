@@ -1,0 +1,34 @@
+// Diagnose eines MC-Szenarios: node test/diag.js <i> [w]
+const ZW = require('../src/core.js'); require('../src/synth.js');
+const mcsrc = require('fs').readFileSync(__dirname + '/mc.js', 'utf8');
+// gen() aus mc.js wiederverwenden
+const genSrc = mcsrc.slice(mcsrc.indexOf('function gen'), mcsrc.indexOf('const i = +process.argv'));
+const gen = new Function('ZW', genSrc + '; return gen;')(ZW);
+const i = +process.argv[2], W = +(process.argv[3] || 960), Hh = Math.round(W * 9 / 16);
+const cfg = Object.assign({ w: W, h: Hh }, gen(i));
+const sc = new ZW.SynthScene(cfg), S = sc.S;
+const calp = sc.calibration(0, 1, false);
+const first = sc.frame(0).slice();
+const Y = new Float32Array(S.w * S.h); for (let k = 0; k < Y.length; k++) Y[k] = 0.299 * first[k*4] + 0.587 * first[k*4+1] + 0.114 * first[k*4+2];
+const rng = ZW.mulberry32(S.seed * 4421 + 9);
+const taps = calp.img.map(tp => [tp[0] + ZW.gauss(rng) * 5, tp[1] + ZW.gauss(rng) * 5]);
+const q = ZW.refineQuad(Y, S.w, S.h, taps);
+console.log('cfg cam', JSON.stringify(S.cam), 'fps', S.fps, 'post', S.post, 'tape', S.tape, 'sand', S.sand.map(Math.round));
+console.log('lines status', q.status.join(','), 'okSides', q.okSides, 'sigma', q.sigma.map(v => v == null ? '-' : v.toFixed(2)).join(' '), 'corner err px', q.corners.map((c, k) => Math.hypot(c[0] - calp.img[k][0], c[1] - calp.img[k][1]).toFixed(2)).join(' '));
+const snapped = q.okSides >= 3 && q.status.every(x => x === 'line');
+const pts = snapped ? q.corners : calp.img.map(p => [p[0] + ZW.gauss(rng) * 2, p[1] + ZW.gauss(rng) * 2]);
+const cal = ZW.makeCalibration(pts, calp.world, S.w, S.h, { xLine: 0, clickSigmaPx: snapped ? 0.45 : 2, cov8: snapped ? q.cov : null, sigSys: 0.35 });
+const an = new ZW.Analyzer(cal, { fps: S.fps, nBg: Math.max(5, Math.round(S.fps * 0.3)), ring: Math.max(10, Math.round(S.fps * 0.6)), refPatches: ZW.extractPatches(Y, S.w, S.h, cal.imgPts, 14) });
+for (let k = 0; k < sc.total; k++) an.addFrame(sc.frame(k), S.w, S.h);
+const nb = an.o.nBg, T = an.track;
+console.log('truth: takeoff trackIdx', (sc.plan.tT * S.fps - nb).toFixed(1), 'landing', (sc.plan.tL * S.fps - nb).toFixed(1), 'nTrack', T.length, 'firstX', sc.truth.firstX.toFixed(3), 'nearest', sc.plan.nearestX.toFixed(3), 'laneY', S.laneY);
+const pres = T.filter(t => t.present), ph = ZW.median(pres.map(t => t.y1 - t.y0 + 1));
+const ev = ZW.detectEvents(T, S.fps, ph);
+console.log('events', ev && ev.found ? JSON.stringify({ iT: ev.iTakeoff, iA: ev.iApex, iL: ev.iLanding, which: ev.which, peak: +ev.peakElev.toFixed(1), thr: +(0.14 * ph).toFixed(1) }) : 'none', 'personH', ph.toFixed(0), 'bgMoving', an.bgMoving);
+const r = an.finish();
+console.log('EV evidence', r.events && r.events.evidence, 'stop', JSON.stringify(r.evRaw && r.evRaw.stop), 'cands', JSON.stringify(r.evRaw && r.evRaw.cands));
+console.log('status', r.status, 'grade', r.grade, 'u95', r.uncertainty ? (r.uncertainty.u95 * 100).toFixed(1) : '-', 'dist', r.distanceM && r.distanceM.toFixed(3), 'err cm', r.distanceM ? ((r.distanceM - sc.truth.firstX) * 100).toFixed(1) : '-');
+if (r.footEstimate) console.log('foot est X', r.footEstimate.X.toFixed(2), 'range', r.footEstimate.Xlo.toFixed(2), r.footEstimate.Xhi.toFixed(2), 'Y', r.footEstimate.Y.toFixed(2));
+if (r.contacts) console.log('contacts', r.contacts.map(c => `[${c.minX.toFixed(2)}..${c.maxX.toFixed(2)} y${c.cy.toFixed(2)} a${c.areaCm2.toFixed(0)} snr${c.snr.toFixed(1)}]`).join(' '));
+console.log('feet truth', sc.plan.feet.map(f => (f.xh - 0.045).toFixed(3) + '@y' + f.y.toFixed(2)).join(' '), 'imprints', sc.plan.imprints.slice(0, 6).map(m => m.x0.toFixed(2)).join(','));
+console.log('notes', r.notes.map(n => n.level[0] + ':' + n.text.slice(0, 90)).join(' | '));

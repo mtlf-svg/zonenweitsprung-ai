@@ -1,0 +1,12 @@
+const ZW = require('../src/core.js'); require('../src/synth.js');
+const sc = new ZW.SynthScene({}), S = sc.S;
+const calp = sc.calibration(0, 1, false);
+const cal = ZW.makeCalibration(calp.img, calp.world, S.w, S.h, {});
+const an = new ZW.Analyzer(cal, { fps: 30 });
+for (let k = 0; k < sc.total; k++) an.addFrame(sc.frame(k), S.w, S.h);
+const w = S.w, h = S.h, N = w*h;
+const last = an.ring[an.ring.length-1];
+const Ya = new Float32Array(N); for (let i=0;i<N;i++) Ya[i]=0.299*last.rgba[i*4]+0.587*last.rgba[i*4+1]+0.114*last.rgba[i*4+2];
+const imp = ZW.findImprint({ Yb: an.bgY, Ya, w, h, excl: null, exW: w>>1, Hi: cal.Hi, shift:[0,0], x0:-0.3, x1:5, y0:-1, y1:1, res:0.01, kSigma:5, minAbs:0.03, minAreaCm2:30 });
+console.log(imp.ok, imp.reason, imp.nx, imp.ny, imp.nCells, imp.outCells, imp.occludedCells, 'sigma', imp.sigma, 'thr', imp.thr, 'comps', imp.comps && imp.comps.map(c=>[c.minX.toFixed(3), c.areaCm2.toFixed(0)]));
+console.log('Hi', Array.from(cal.Hi));

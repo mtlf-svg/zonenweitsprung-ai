@@ -1,0 +1,32 @@
+const { chromium } = require('playwright'); const path = require('path');
+(async () => {
+  const S = process.argv[2];
+  const b = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1.5, isMobile: true, hasTouch: true, permissions: ['camera'] });
+  const pg = await ctx.newPage(); const errs = []; pg.on('pageerror', e => errs.push(e.message + ' ' + (e.stack || '').split('\n')[1])); pg.on('console', m => { if (m.type() === 'error' && !/ERR_TUNNEL|fonts\.g/.test(m.text())) errs.push(m.text()); });
+  await pg.goto('file://' + path.resolve(__dirname, '../dist/standalone.html')); await pg.waitForTimeout(400);
+  console.log('btnLive disabled:', await pg.isDisabled('#btnLive'));
+  await pg.click('#btnLive');
+  await pg.waitForSelector('#btnFreeze', { timeout: 20000 }); await pg.waitForTimeout(1800);
+  await pg.screenshot({ path: S + '/live_preview.png' });
+  await pg.click('#btnFreeze');
+  await pg.waitForSelector('#calPanel:not([hidden])', { timeout: 30000 });
+  await pg.waitForTimeout(600);
+  console.log('calMsg:', (await pg.textContent('#calMsg')).slice(0, 160));
+  await pg.screenshot({ path: S + '/live_calib.png' });
+  // Ecken sind nicht bestätigt: Start gesperrt?
+  console.log('btnGo disabled (Ecken unbestätigt):', await pg.isDisabled('#btnGo'));
+  await pg.evaluate(() => { const c = window.__app.S.calib; c.moved = new Set([0, 1, 2, 3]); });
+  await pg.evaluate(() => window.__app.refreshCalib(false)); await pg.waitForTimeout(300);
+  console.log('btnGo disabled (nach Ziehen):', await pg.isDisabled('#btnGo'));
+  await pg.click('#btnGo');
+  await pg.waitForSelector('#anPanel:not([hidden])', { timeout: 20000 });
+  await pg.waitForTimeout(4000);
+  console.log('anPhase:', (await pg.textContent('#anPhase')).trim(), '|', (await pg.textContent('#anMsg')).trim().slice(0, 120));
+  await pg.screenshot({ path: S + '/live_an.png' });
+  const stop = await pg.$('#btnStopLive'); console.log('Stop-Knopf sichtbar:', !!stop && await stop.isVisible()); if (stop && await stop.isVisible()) { await stop.click(); } await pg.waitForSelector('#resCard:not([hidden])', { timeout: 60000 }).catch(() => console.log('kein Ergebnisbereich nach 60 s'));
+  const res = await pg.isVisible('#resCard');
+  console.log('Ergebnisbereich sichtbar:', res, '| Toast/Fehler:', (await pg.textContent('#toastRoot')).slice(0, 160), '|', (await pg.textContent('#resVerdict')).replace(/\s+/g, ' ').slice(0, 160));
+  console.log('errors', JSON.stringify(errs));
+  await b.close();
+})().catch(e => { console.error('FAIL', e.message.split('\n')[0]); process.exit(1); });
