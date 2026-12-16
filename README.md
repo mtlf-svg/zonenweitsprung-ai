@@ -1,11 +1,31 @@
 # Zonenweitsprung AI
 
-Weitsprung per Smartphone-Video messen. Die Auswertung läuft komplett lokal im Browser, es werden keine Videos hochgeladen.
+# Zonenweitsprung AI
 
-- App: `index.html` (eine einzelne Datei, wird über GitHub Pages ausgeliefert)
-- Live-Kamera: funktioniert nur über https, also auf der Pages-Adresse
-- Quellcode: `quellcode/` (Bauen mit `node build.js` im Ordner `quellcode`, Ausgabe in `dist/`)
+**A smarter approach to long jump measurement.**
 
-## Genauigkeit
+Zonenweitsprung AI is an experimental web-based project focused on simplifying and improving long jump measurement through modern camera technology and intelligent image processing.
 
-Das Ziel ist ±5 cm. Belegt ist das bisher nur an simulierten Sprüngen mit bekannter Weite, nicht an echten Sprüngen mit Maßband. Die App gibt zu jedem Ergebnis eine Unsicherheit und eine Güteeinstufung an und warnt bei unklarer Landung. Vor dem Einsatz bitte 10 bis 20 echte Sprünge mit Maßband gegenprüfen (Reiter „Genauigkeit“).
+## Overview
+
+- Browser-based application
+- Smartphone camera support
+- Automated measurement approach
+- Designed for sports and educational environments
+- No additional installation required
+
+## Live Application
+
+[Open Zonenweitsprung AI](https://mtlf-svg.github.io/zonenweitsprung-ai/)
+
+## Project Status
+
+Currently under active development. Features, accuracy and compatibility are continuously being improved and tested.
+
+## Vision
+
+Our goal is to make long jump measurement more accessible, efficient and reliable.
+
+**Jump. Capture. Measure.**
+
+
