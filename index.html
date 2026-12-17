@@ -2059,6 +2059,14 @@ function coverage(Mask, W, H, A, B) {
   return hit / n;
 }
 
+/* Bewertet alle vier Kanten ausgewogen. Eine sehr gute lange Kante darf eine fehlende kurze Kante nicht verdecken. */
+function quadEdgeQuality(cov, str) {
+  const edge = cov.map((v, i) => Math.max(0, Math.min(1, v)) * Math.max(0, Math.min(1, str[i])));
+  const mean = edge.reduce((a, b) => a + b, 0) / 4;
+  const weakest = Math.min(...edge);
+  return 0.7 * mean + 0.3 * weakest;
+}
+
 /* Hauptfunktion. rgba: w*h*4. L,Wd: Zonenlänge/-breite in m. Liefert Kandidaten (beste zuerst). */
 function detectZone(rgba, w, h, L, Wd, opt) {
   opt = opt || {};
@@ -2087,8 +2095,9 @@ function detectZone(rgba, w, h, L, Wd, opt) {
         if (mc < 0.55) continue;
         const sl = [0, 1, 2, 3].map(i => Math.hypot(q[(i + 1) % 4][0] - q[i][0], q[(i + 1) % 4][1] - q[i][1]));
         const str = [0, 1, 2, 3].map(i => strengthAlong(SM, W, H, q[i], q[(i + 1) % 4]));
-        const score = cov.reduce((s, v, i) => s + v * str[i] * sl[i], 0);
-        cands.push({ q, cov, sl, area, score, key });
+        const edgeQ = quadEdgeQuality(cov, str);
+        const score = edgeQ * sl.reduce((a, b) => a + b, 0);
+        cands.push({ q, cov, sl, area, score, edgeQ, key });
       } } }
   // Ergänzung: zwei lange, fast parallele Segmente; kurze Seiten dazwischen sind oft zu klein für die Liniensuche.
   // Fehlt eine kurze Seite, wird sie als Verbindung der Segmentenden angenommen (die Verfeinerung rastet sie später ein).
@@ -2118,7 +2127,8 @@ function detectZone(rgba, w, h, L, Wd, opt) {
     if (sorted[1] < 0.55 || sorted[0] < 0.2) continue;
     const sl = [0, 1, 2, 3].map(k => Math.hypot(q[(k + 1) % 4][0] - q[k][0], q[(k + 1) % 4][1] - q[k][1]));
     const str = [0, 1, 2, 3].map(k => strengthAlong(SM, W, H, q[k], q[(k + 1) % 4]));
-    cands.push({ q, cov, sl, area, score: 0.8 * cov.reduce((a, v, k) => a + v * str[k] * sl[k], 0), key: 'v' + i + ',' + j + ',' + e0(ends) });
+    const edgeQ = quadEdgeQuality(cov, str);
+    cands.push({ q, cov, sl, area, score: 0.8 * edgeQ * sl.reduce((a, b) => a + b, 0), edgeQ, key: 'v' + i + ',' + j + ',' + e0(ends) });
   }
   // gleiche Vierecke (andere Startpunkte) entfernen
   cands.sort((x, y) => y.score - x.score);
@@ -2144,8 +2154,11 @@ function detectZone(rgba, w, h, L, Wd, opt) {
       if (!best || sc > best.sc) best = { sc, g, full, fc, fOk };
     }
     const meanCov = c.cov.reduce((a, b) => a + b, 0) / 4;
-    const conf = Math.max(0, Math.min(1, 0.55 * meanCov + 0.45 * best.sc) * (best.fOk ? 1 : 0.5));
-    out.push({ corners: best.full, group: best.g, cov: c.cov, conf, score: c.score * (0.4 + 0.6 * best.sc), focal: best.fc, fPx: best.fc ? [best.fc.fa, best.fc.fb] : null, areaFrac: c.area / (W * H) });
+    const minCov = Math.min(...c.cov);
+    // Vier gleichmäßig erkennbare Seiten sind wertvoller als ein hoher Gesamtdurchschnitt.
+    const edgeBalance = 0.65 * meanCov + 0.35 * minCov;
+    const conf = Math.max(0, Math.min(1, 0.42 * edgeBalance + 0.58 * best.sc) * (best.fOk ? 1 : 0.5));
+    out.push({ corners: best.full, group: best.g, cov: c.cov, minCov, edgeQ: c.edgeQ || 0, conf, score: c.score * (0.4 + 0.6 * best.sc), focal: best.fc, fPx: best.fc ? [best.fc.fa, best.fc.fb] : null, areaFrac: c.area / (W * H) });
   }
   out.sort((x, y) => y.score - x.score);
   return { ok: out.length > 0, cands: out, rej, segs: segs.map(g => ({ a: g.a, b: g.b, len: g.len, wsum: g.wsum })), nLines: lines.length, nSegs: segs.length, nPts: pts.length, ds };
@@ -2181,8 +2194,16 @@ function findZone(rgba, w, h, L, Wd, takeoff, maxCand) {
     const ratio = fs.length === 2 ? Math.max(fs[0], fs[1]) / Math.min(fs[0], fs[1]) : 1.2;
     res.push({ corners: q.corners, q, conf: c.conf, shift, nInl: q.nInl, rms: q.rms, focalRatio: ratio, detected: quad });
   }
-  // beste Passung: Brennweiten-Konsistenz (Maße stimmen), dann Stützpunkte
-  res.sort((a, b) => (a.focalRatio > 1.3) - (b.focalRatio > 1.3) || b.nInl - a.nInl);
+  // Kontinuierliche Rangfolge: Konfidenz, Brennweiten-Konsistenz und tatsächliche Linienunterstützung.
+  // So entscheidet nicht ein einzelner harter Grenzwert über die Reihenfolge.
+  const maxInl = Math.max(1, ...res.map(x => Number.isFinite(x.nInl) ? x.nInl : 0));
+  for (const x of res) {
+    const focalQuality = Number.isFinite(x.focalRatio) ? 1 / Math.max(1, x.focalRatio) : 0.65;
+    const supportQuality = Math.min(1, (Number.isFinite(x.nInl) ? x.nInl : 0) / maxInl);
+    const shiftQuality = 1 / (1 + x.shift / Math.max(1, 0.004 * w));
+    x.rankScore = 0.55 * x.conf + 0.2 * focalQuality + 0.15 * supportQuality + 0.1 * shiftQuality;
+  }
+  res.sort((a, b) => b.rankScore - a.rankScore);
   return { ok: res.length > 0, cands: res, nDetected: det.cands.length };
 }
 Object.assign(ZW, { detectZone, orientQuad, focalCheck, findZone });
