@@ -1,10 +1,10 @@
 
 
-# Zonenweitsprung AI
+# ATHREON
 
 **A smarter approach to long jump measurement.**
 
-Zonenweitsprung AI is an experimental web-based project focused on simplifying and improving long jump measurement through modern camera technology and intelligent image processing.
+ATHREON is an experimental web-based athletics performance platform. Its current measurement module focuses on long jump measurement through smartphone video, camera technology and intelligent image processing.
 
 ## Overview
 
@@ -16,7 +16,7 @@ Zonenweitsprung AI is an experimental web-based project focused on simplifying a
 
 ## Live Application
 
-[Open Zonenweitsprung AI](https://mtlf-svg.github.io/zonenweitsprung-ai/)
+[Open ATHREON](https://mtlf-svg.github.io/zonenweitsprung-ai/)
 
 ## Project Status
 
@@ -26,6 +26,6 @@ Currently under active development. Features, accuracy and compatibility are con
 
 Our goal is to make long jump measurement more accessible, efficient and reliable.
 
-**Jump. Capture. Measure.**
+**Every Movement. Measured.**
 
 
