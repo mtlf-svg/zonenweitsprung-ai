@@ -82,6 +82,13 @@
           <div class="dist" id="resDist"></div>
           <div class="u" id="resU"></div>
           <div class="verdict" id="resVerdict"></div>
+          <div id="foulBox" class="foul" hidden>
+            <h3 style="margin-top:6px">Übertreten beim Absprung</h3>
+            <div class="verdict" id="foulVerdict" style="margin-top:8px"></div>
+            <canvas class="foulcv" id="foulCv" width="640" height="360" hidden></canvas>
+            <p class="small muted" id="foulHint" style="margin:6px 0 0"></p>
+            <div class="row" style="margin-top:8px;align-items:center"><span class="small" style="font-weight:600">Entscheidung:</span><div class="seg"><button type="button" id="foulOk" aria-pressed="false">Gültig</button><button type="button" id="foulBad" aria-pressed="false">Übertreten</button></div></div>
+          </div>
           <ul class="notes" id="resNotes"></ul>
           <h3>Messstrecke</h3>
           <canvas class="ruler" id="ruler" width="900" height="172"></canvas>
@@ -141,6 +148,10 @@
           <h3>Video-Fenster</h3>
           <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgPip" checked> Video beim Messen in einem schwebenden Fenster zeigen</label>
           <p class="small muted" style="margin:8px 0 0">Das Fenster lässt sich verschieben und in der Größe ändern. Wo der Browser es erlaubt, kann es als eigenes Fenster neben anderen Apps laufen. Bei der Live-Aufnahme bleibt der Bildschirm an.</p>
+          <h3>Übertreten</h3>
+          <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgFoul" checked> Übertreten beim Absprung prüfen</label>
+          <div class="field" style="width:200px;margin-top:8px"><label for="cfgZone">Absprungzone, Tiefe (cm)</label><input id="cfgZone" type="text" inputmode="decimal" autocomplete="off" value="0"></div>
+          <p class="small muted" style="margin:8px 0 0">Gemessen wird ab der Absprunglinie. Übertreten heißt: Die Fußspitze steht beim Absprung jenseits der Linie. Mit einer Tiefe über 0 weist die App auch darauf hin, wenn der Absprung deutlich vor der Zone lag (0 = keine Begrenzung nach hinten). Das Urteil der App ist ein Hinweis, die Entscheidung trifft die Lehrkraft. Die Prüfung braucht eine Kamera, die seitlich und etwa im rechten Winkel zur Sprungrichtung steht.</p>
         </details>
       </div>
     </div>

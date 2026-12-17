@@ -31,12 +31,13 @@ function runScenario(name, extra, o) {
     cornerErr = pts.map((p, i) => Math.hypot(p[0] - truthImg[i][0], p[1] - truthImg[i][1]));
   }
   const cal = ZW.makeCalibration(pts, world, S.w, S.h, calExtra);
-  const an = new ZW.Analyzer(cal, { fps: S.fps, mode: o.mode || 'first', nBg: Math.max(5, Math.round(S.fps * 0.3)), ring: Math.max(10, Math.round(S.fps * 0.6)), refPatches: ZW.extractPatches(Y, S.w, S.h, cal.imgPts, 14) });
+  const an = new ZW.Analyzer(cal, Object.assign({ fps: S.fps, mode: o.mode || 'first', nBg: Math.max(5, Math.round(S.fps * 0.3)), ring: Math.max(10, Math.round(S.fps * 0.6)), refPatches: ZW.extractPatches(Y, S.w, S.h, cal.imgPts, 14) }, o.an || {}));
   const t0 = Date.now();
   for (let k = 0; k < sc.total; k++) an.addFrame(sc.frame(k), S.w, S.h);
   const tAn = Date.now() - t0;
   const r = an.finish();
   const out = { name, status: r.status, grade: r.grade, snapped: snapped ? 'ja' : 'nein', cornerErrPx: +(cornerErr.reduce((a,b)=>a+b,0)/cornerErr.length).toFixed(2), cornerMax: +Math.max(...cornerErr).toFixed(2), sec: +(tAn/1000).toFixed(1) };
+  out.truthToe = sc.truth.toeX; out.foul = r.foul || null;
   if (r.ok) {
     out.truthFirst = +sc.truth.firstX.toFixed(3); out.truthNearest = +sc.plan.nearestX.toFixed(3);
     out.measured = +r.distanceM.toFixed(3);

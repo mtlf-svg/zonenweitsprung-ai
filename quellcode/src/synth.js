@@ -39,7 +39,7 @@ class SynthScene {
       sun: [0.5, -0.7], shadowStrength: 0.38, imprintContrast: 0.16,
       noise: 2.2, blur: 0.5, shutter: 1 / 500, lightDrift: 0.02, shiftPx: [0, 0], shakePx: 0,
       leadSec: 1.2, tailSec: 4.2, post: 'stand', spray: false,
-      vx: 5.2, vz: 2.5, takeoffX: -0.2, laneY: 0.0, shirt: [205, 45, 45], shorts: [35, 45, 115], extraRefs: 0, skid: 0.08
+      vx: 5.2, vz: 2.5, plant: false, takeoffX: -0.2, laneY: 0.0, shirt: [205, 45, 45], shorts: [35, 45, 115], extraRefs: 0, skid: 0.08
     }, cfg || {});
     S.cam = Object.assign({}, CAMS[S.camName] || CAMS.side, cfg && cfg.cam || {});
     this.rng = mulberry32(S.seed * 7919 + 13);
@@ -118,6 +118,8 @@ class SynthScene {
     let { vx, vz } = S;
     const tT = P.tT = S.leadSec + 1.0, xT = S.takeoffX + 0.2, zT = 0.93 + 0.04 * Math.cos(2 * thetaT);
     P.thetaT = thetaT; P.omega = omega; P.xT = xT; P.zT = zT;
+    // Absprungfuß steht in der letzten Standphase fest am Boden (nur mit plant: true)
+    P.tTouch = tT - (Math.PI / 2 + thetaT) / omega; P.plantX = xT - S.vx * (tT - P.tTouch) + 0.30;
     const legDrop = e => 0.92 - 0.34 * e, reach = e => 0.05 + 0.62 * e;
     const solve = (vxx) => {
       const Tf = (vz + Math.sqrt(vz * vz + 2 * g * (zT - 0.58))) / g;
@@ -175,7 +177,7 @@ class SynthScene {
     P.imprints.sort((a, b) => a.t - b.t);
     // Fußtrajektorien beim Gehen: Plant-Keys je Fuß
     P.footKeys = [0, 1].map(fi => [{ t: P.tL, x: P.feet[fi].xh, y: P.feet[fi].y }].concat(P.plants.filter(p => p.f === fi).map(p => ({ t: p.t, x: p.x, y: p.y }))));
-    this.truth = { firstX: P.firstX, nearestX: P.nearestX, landingY: yL, tLanding: P.tL, post: S.post, vx: P.vx };
+    this.truth = { firstX: P.firstX, nearestX: P.nearestX, landingY: yL, tLanding: P.tL, post: S.post, vx: P.vx, toeX: S.plant ? P.plantX + 0.31 : P.xT - 0.30 * Math.sin(P.thetaT) + 0.31 };
   }
   _pose(t) {
     const S = this.S, P = this.plan, g = 9.81, J = {};
@@ -187,6 +189,7 @@ class SynthScene {
       for (let k = 0; k < 2; k++) {
         const ph = th + (k ? Math.PI : 0), off = -0.30 * Math.sin(ph), zf = 0.20 * Math.max(0, -Math.cos(ph));
         feet[k] = { x: com[0] + off, y: S.laneY + (k ? -0.10 : 0.10), z: zf, pitch: 0.2 * (zf > 0.01 ? 1 : 0) };
+        if (S.plant && k === 0 && t >= P.tTouch) feet[0] = { x: P.plantX, y: S.laneY + 0.10, z: 0, pitch: 0 };
       }
       lean = 0.12; J.armPhase = th; armMode = 'run';
     } else if (t < P.tL) {
@@ -197,7 +200,10 @@ class SynthScene {
         const ph = th0 + (k ? Math.PI : 0);
         const s0 = { x: P.xT + (-0.30 * Math.sin(ph)), z: 0.20 * Math.max(0, -Math.cos(ph)) };
         const tx = com[0] + P.reach(e) + (k ? -0.06 : 0), tz = com[2] - P.legDrop(e) + (k ? 0.01 : 0);
-        feet[k] = { x: lerp(s0.x + P.vx * tau, tx, s), y: S.laneY + (k ? -0.10 : 0.10), z: Math.max(0, lerp(s0.z, tz, s)), pitch: lerp(0.2, 0.4, e) };
+        if (S.plant && k === 0) {
+          const sz = ss(tau / 0.10), bx = P.plantX + P.vx * Math.max(0, tau - 0.02);
+          feet[k] = { x: lerp(bx, tx, s), y: S.laneY + 0.10, z: Math.max(0, lerp(0, tz, sz)), pitch: lerp(0, 0.4, e) };
+        } else feet[k] = { x: lerp(s0.x + P.vx * tau, tx, s), y: S.laneY + (k ? -0.10 : 0.10), z: Math.max(0, lerp(s0.z, tz, s)), pitch: lerp(0.2, 0.4, e) };
       }
       lean = lerp(0.12, 0.55, ss(tau / Tf)); armMode = 'fly'; J.flightE = e;
     } else {

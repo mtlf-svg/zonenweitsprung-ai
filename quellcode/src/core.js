@@ -733,7 +733,7 @@ class Analyzer {
     this.cal0 = cal; this.cal = cal;
     this.o = Object.assign({ fps: 30, nBg: 8, ring: 18, mode: 'first', refPatches: null, maxSec: 45 }, opts || {});
     this.n = 0; this.w = 0; this.h = 0; this.ready = false;
-    this.bgBuf = []; this.track = []; this.ring = []; this.notes = [];
+    this.bgBuf = []; this.track = []; this.ring = []; this.near = []; this.notes = [];
     this.live = { landed: false, quiet: 0, jumped: false };
   }
   _alloc(w, h) {
@@ -856,7 +856,10 @@ class Analyzer {
     const tw = this.tw, hgt = c.y1 - c.y0 + 1, rows = Math.max(2, Math.round(0.07 * hgt));
     let sm = 0, n = 0, lo = 1e9, hi = -1e9;
     for (let y = Math.max(c.y0, c.y1 - rows + 1); y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (cc.labels[y * tw + x] === c.id) { sm += x; n++; if (x < lo) lo = x; if (x > hi) hi = x; }
-    return n ? { mean: sm / n, lo, hi } : { mean: (c.x0 + c.x1) / 2, lo: c.x0, hi: c.x1 };
+    // Bodenkontakt-Band: nur die untersten Zeilen (Sohle), ohne das erhobene Schwungbein
+    const rows2 = Math.max(2, Math.round(0.03 * hgt)); let tlo = 1e9, thi = -1e9;
+    for (let y = Math.max(c.y0, c.y1 - rows2 + 1); y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (cc.labels[y * tw + x] === c.id) { if (x < tlo) tlo = x; if (x > thi) thi = x; }
+    return n ? { mean: sm / n, lo, hi, toeLo: tlo, toeHi: thi } : { mean: (c.x0 + c.x1) / 2, lo: c.x0, hi: c.x1, toeLo: c.x0, toeHi: c.x1 };
   }
   addFrame(rgba, w, h) {
     if (!this.w) this._alloc(w, h);
@@ -874,10 +877,24 @@ class Analyzer {
     if (comps.length) {
       const m = comps[0];
       const ft = this._footX(cc, m);
-      Object.assign(t, { present: true, area: m.area, x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, footX: ft.mean, footLo: ft.lo, footHi: ft.hi });
+      Object.assign(t, { present: true, area: m.area, x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, footX: ft.mean, footLo: ft.lo, footHi: ft.hi, toeLo: ft.toeLo, toeHi: ft.toeHi });
       if (comps.length > 1 && comps[1].area > 0.4 * m.area) t.multi = true;
     }
     this.track.push(t);
+    // Kleinbilder (1/3) von Bildern, in denen die Fußspitze nahe an der Absprunglinie ist (für das Absprungbild)
+    if (t.present && this.cal && t.toeHi != null) {
+      const cal0 = this.cal, xl = cal0.xLine || 0, yb = 2 * (t.y1 + 1);
+      const xa = imgToWorld(cal0, 2 * t.toeLo, yb)[0], xb2 = imgToWorld(cal0, 2 * (t.toeHi + 1), yb)[0], xm = Math.max(xa, xb2);
+      if (xm > xl - 1.6 && xm < xl + 0.7) {
+        const w3 = Math.floor(w / 3), h3 = Math.floor(h / 3), d3 = new Uint8ClampedArray(w3 * h3 * 4);
+        for (let y = 0; y < h3; y++) for (let x = 0; x < w3; x++) {
+          const o3 = (y * w3 + x) * 4; let r = 0, g = 0, b = 0;
+          for (let dy = 0; dy < 3; dy++) for (let dx = 0; dx < 3; dx++) { const a = ((3 * y + dy) * w + 3 * x + dx) * 4; r += rgba[a]; g += rgba[a + 1]; b += rgba[a + 2]; }
+          d3[o3] = r / 9; d3[o3 + 1] = g / 9; d3[o3 + 2] = b / 9; d3[o3 + 3] = 255;
+        }
+        this.near.push({ i, w: w3, h: h3, data: d3 }); if (this.near.length > 48) this.near.shift();
+      }
+    }
     // Ringpuffer der letzten Frames
     const slot = this.ring.length < this.o.ring ? null : this.ring.shift();
     const e = slot || { rgba: new Uint8ClampedArray(rgba.length), mask: new Uint8Array(this.mask.length) };
@@ -1051,6 +1068,69 @@ class Analyzer {
     let var_ = 0; for (const k in parts) var_ += parts[k] * parts[k];
     let u95 = 2 * Math.sqrt(var_);
     res.uncertainty = { parts, u95, scaleCmPx: Math.hypot(sc.dXdx, sc.dYdx) * 100, cmPerPxX: Math.abs(sc.dXdx) * 100 };
+
+    // --- Übertreten: vorderste Fußspitze beim letzten Bodenkontakt gegenüber der Absprunglinie
+    {
+      const F = res.foul = { state: 'unknown', margin: null, u95: null, toeX: null, n: 0, frame: null, rear: null, why: '' };
+      const pos = ev.idx ? ev.idx.indexOf(ev.iTakeoff) : -1, thr = 0.035 * personH, seq = [];
+      if (ev.evidence === 'stop' || pos < 1) F.why = 'Der Absprung war im Bild nicht sicher zu erkennen.';
+      else if (res.dirMismatch) F.why = 'Die Laufrichtung passt nicht zur Absprungseite.';
+      else {
+        // vorderste Bodenpunkte je Bild rund um den erkannten Absprung (die Zeitangabe kann um einige Bilder abweichen)
+        const k0 = Math.max(0, pos - Math.ceil(0.45 * o.fps)), k1 = Math.min(ev.idx.length - 1, pos + Math.ceil(0.2 * o.fps));
+        for (let k = k0; k <= k1; k++) {
+          const t = tr[ev.idx[k]]; if (!t || !t.present || t.toeHi == null) { seq.push(null); continue; }
+          const yb = 2 * (t.y1 + 1), pa = [2 * t.toeLo, yb], pb = [2 * (t.toeHi + 1), yb], a = imgToWorld(cal, pa[0], pa[1]), b = imgToWorld(cal, pb[0], pb[1]);
+          const useB = b[0] >= a[0];
+          seq.push({ k, i: ev.idx[k], X: useB ? b[0] : a[0], px: useB ? pb : pa });
+        }
+        // Standphase: Bilder, in denen die Fußspitze fest an derselben Stelle bleibt. Nach dem Abheben läuft sie sofort nach vorn.
+        // Die jüngste solche Phase vor dem Abheben ist der Absprung.
+        const valid = seq.filter(Boolean);
+        let run = [];
+        if (valid.length >= 2) {
+          const sc0 = localScale(cal, valid[0].px[0], valid[0].px[1]), tolS = Math.max(0.03, 3 * 2 * Math.abs(sc0.dXdx)), minLen = Math.max(3, Math.round(0.08 * o.fps));
+          const runs = []; let j = 0;
+          while (j < valid.length) {
+            const cur = [valid[j]]; let m = j + 1;
+            for (; m < valid.length; m++) { const md = median(cur.map(q => q.X).concat(valid[m].X)); if (Math.abs(valid[m].X - md) <= tolS && Math.abs(cur[0].X - md) <= tolS && valid[m].k === cur[cur.length - 1].k + 1) cur.push(valid[m]); else break; }
+            if (cur.length >= minLen) runs.push(cur);
+            j = Math.max(m, j + 1);
+          }
+          if (o.foulDebug) F.dbg = { pos, k0, k1, runs: runs.map(r => [r[0].k, r[r.length - 1].k, +(median(r.map(q => q.X)) * 100).toFixed(0)]), seq: valid.map(q => [q.k, +(q.X * 100).toFixed(0)]), tolS };
+          // Kandidaten: Phasen, die spätestens kurz nach dem erkannten Abheben beginnen (später entstehen im Flug nur Scheinphasen)
+          const cand = runs.filter(r => r[0].k <= pos + Math.max(1, Math.ceil(0.04 * o.fps)) && r[r.length - 1].k >= pos - Math.ceil(0.2 * o.fps));
+          const last = cand[cand.length - 1];
+          if (last) {
+            // nach dem Standfuß muss die Fußspitze deutlich nach vorn davonlaufen (sonst war es kein Abheben)
+            const nxt = valid.find(q => q.k === last[last.length - 1].k + 1);
+            if (nxt && nxt.X - median(last.map(q => q.X)) > 1.5 * tolS) run = last; else F.why = 'Das Abheben des Standfußes war im Bild nicht eindeutig.';
+          }
+        }
+        const xsT = run.map(q => q.X), frs = run;
+        if (xsT.length < 2) F.why = F.why || 'Der Standfuß war im Bild nicht klar zu erkennen.';
+        else {
+          const toeX = median(xsT), spread = Math.max(...xsT) - Math.min(...xsT);
+          const rep = frs.slice().sort((p, q) => Math.abs(p.X - toeX) - Math.abs(q.X - toeX))[0];
+          const scT = localScale(cal, rep.px[0], rep.px[1]), mcT = mcUncertainty(cal, [rep.px], cal.clickSigmaPx, 200, 77)[0];
+          const slantT = Math.abs(scT.dYdx) / Math.max(1e-9, Math.abs(scT.dYdy)), sPar = slantT > 0.03 ? 0.75 * slantT : 0;
+          const sGeo = mcT.sx, sEdgeT = Math.hypot(scT.dXdx * 1.5, scT.dXdy * 1.5), sModel = o.foulModelSigma == null ? 0.035 : o.foulModelSigma;
+          const sCamT = shiftOk ? 0.35 * Math.hypot(scT.dXdx, scT.dXdy) : 1.5 * Math.hypot(scT.dXdx, scT.dXdy);
+          const u = 2 * Math.sqrt(sGeo * sGeo + sEdgeT * sEdgeT + sModel * sModel + sCamT * sCamT + sPar * sPar + (spread / 2) * (spread / 2));
+          const bias = o.foulBias == null ? 0.02 : o.foulBias, tol = o.foulTol || 0;
+          const margin = toeX - bias - xLine - tol;
+          F.toeX = toeX - bias; F.margin = margin; F.u95 = u; F.n = xsT.length; F.frame = frs[frs.length - 1].i; F.px = rep.px; F.spread = spread; F.lineX = xLine; F.q = Math.abs(scT.dXdy) / Math.max(1e-9, Math.abs(scT.dXdx)); F.slant = Math.abs(scT.dYdx) / Math.max(1e-9, Math.abs(scT.dYdy));
+          F.state = margin - u > 0 ? 'foul' : margin + u < 0 ? 'clear' : 'unclear';
+          F.lean = margin > 0 ? 'over' : 'before';
+          if (slantT > 0.08) { F.state = 'unknown'; F.why = 'Die Kamera steht zu schräg zur Sprungrichtung für eine sichere Übertreten-Prüfung. Bitte seitlich aufstellen.'; }
+          else if (margin > 0.6 || margin < -2.0) { F.state = 'unknown'; F.why = 'Die erkannte Fußposition ist unplausibel (zu weit von der Linie entfernt).'; }
+          else if (u > 0.30) { F.state = 'unknown'; F.why = 'Die Fußposition ließ sich im Bild nicht genau genug bestimmen (Unsicherheit über 30 cm).'; }
+          if (o.zoneDepth > 0) F.rear = (toeX - bias) < xLine - o.zoneDepth - u ? true : (toeX - bias) > xLine - o.zoneDepth + u ? false : null;
+          const fi = frs[frs.length - 1].i, nr = this.near.find(q => q.i === fi) || this.near.slice().sort((p, q) => Math.abs(p.i - fi) - Math.abs(q.i - fi))[0];
+          if (nr && Math.abs(nr.i - fi) <= 2) res.takeoffShot = { w: nr.w, h: nr.h, data: nr.data, scale: 1 / 3, i: nr.i };
+        }
+      }
+    }
 
     // --- Plausibilität & Güte
     let level = u95 <= 0.05 ? 3 : u95 <= 0.10 ? 2 : 1; // 3 gut, 2 mittel, 1 unsicher

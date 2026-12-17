@@ -91,6 +91,8 @@ details.set > summary::-webkit-details-marker { display: none; } details.set > s
 .verdict { display: flex; gap: 12px; align-items: flex-start; border-radius: 12px; padding: 12px 14px; margin: 14px 0; }
 .verdict b { display: block; font-size: 17px; } .verdict.good { background: var(--good-soft); color: var(--good); } .verdict.warn { background: var(--warn-soft); color: var(--warn); } .verdict.bad { background: var(--bad-soft); color: var(--bad); }
 .verdict span { color: var(--ink); font-size: 14px; display: block; }
+.verdict.neutral { background: var(--surface-2); color: var(--muted); }
+.foulcv { display: block; width: 100%; height: auto; border-radius: 10px; margin-top: 8px; background: #000; }
 .notes { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
 .notes li { display: flex; gap: 10px; font-size: 14px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
 .notes li.warn { background: var(--warn-soft); } .notes li.error { background: var(--bad-soft); }
@@ -100,7 +102,7 @@ details.set > summary::-webkit-details-marker { display: none; } details.set > s
 /* Tabellen und Listen */
 .tablewrap { overflow-x: auto; margin-inline: -4px; } table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 15px; }
 th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; } th { color: var(--muted); font-size: 12px; letter-spacing: .05em; text-transform: uppercase; }
-td.num, th.num { text-align: right; }
+td.num, th.num { text-align: right; } td .fl { margin-top: 4px; }
 .empty { text-align: center; color: var(--muted); padding: 28px 8px; }
 .bars { display: grid; gap: 6px; } .bars .b { display: grid; grid-template-columns: 52px 1fr 70px; gap: 10px; align-items: center; font-size: 14px; font-variant-numeric: tabular-nums; }
 .bars .t { height: 12px; border-radius: 6px; background: var(--surface-2); overflow: hidden; } .bars .t i { display: block; height: 100%; border-radius: 6px; }
@@ -219,6 +221,13 @@ td.num, th.num { text-align: right; }
           <div class="dist" id="resDist"></div>
           <div class="u" id="resU"></div>
           <div class="verdict" id="resVerdict"></div>
+          <div id="foulBox" class="foul" hidden>
+            <h3 style="margin-top:6px">Übertreten beim Absprung</h3>
+            <div class="verdict" id="foulVerdict" style="margin-top:8px"></div>
+            <canvas class="foulcv" id="foulCv" width="640" height="360" hidden></canvas>
+            <p class="small muted" id="foulHint" style="margin:6px 0 0"></p>
+            <div class="row" style="margin-top:8px;align-items:center"><span class="small" style="font-weight:600">Entscheidung:</span><div class="seg"><button type="button" id="foulOk" aria-pressed="false">Gültig</button><button type="button" id="foulBad" aria-pressed="false">Übertreten</button></div></div>
+          </div>
           <ul class="notes" id="resNotes"></ul>
           <h3>Messstrecke</h3>
           <canvas class="ruler" id="ruler" width="900" height="172"></canvas>
@@ -278,6 +287,10 @@ td.num, th.num { text-align: right; }
           <h3>Video-Fenster</h3>
           <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgPip" checked> Video beim Messen in einem schwebenden Fenster zeigen</label>
           <p class="small muted" style="margin:8px 0 0">Das Fenster lässt sich verschieben und in der Größe ändern. Wo der Browser es erlaubt, kann es als eigenes Fenster neben anderen Apps laufen. Bei der Live-Aufnahme bleibt der Bildschirm an.</p>
+          <h3>Übertreten</h3>
+          <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgFoul" checked> Übertreten beim Absprung prüfen</label>
+          <div class="field" style="width:200px;margin-top:8px"><label for="cfgZone">Absprungzone, Tiefe (cm)</label><input id="cfgZone" type="text" inputmode="decimal" autocomplete="off" value="0"></div>
+          <p class="small muted" style="margin:8px 0 0">Gemessen wird ab der Absprunglinie. Übertreten heißt: Die Fußspitze steht beim Absprung jenseits der Linie. Mit einer Tiefe über 0 weist die App auch darauf hin, wenn der Absprung deutlich vor der Zone lag (0 = keine Begrenzung nach hinten). Das Urteil der App ist ein Hinweis, die Entscheidung trifft die Lehrkraft. Die Prüfung braucht eine Kamera, die seitlich und etwa im rechten Winkel zur Sprungrichtung steht.</p>
         </details>
       </div>
     </div>
@@ -1079,7 +1092,7 @@ class Analyzer {
     this.cal0 = cal; this.cal = cal;
     this.o = Object.assign({ fps: 30, nBg: 8, ring: 18, mode: 'first', refPatches: null, maxSec: 45 }, opts || {});
     this.n = 0; this.w = 0; this.h = 0; this.ready = false;
-    this.bgBuf = []; this.track = []; this.ring = []; this.notes = [];
+    this.bgBuf = []; this.track = []; this.ring = []; this.near = []; this.notes = [];
     this.live = { landed: false, quiet: 0, jumped: false };
   }
   _alloc(w, h) {
@@ -1202,7 +1215,10 @@ class Analyzer {
     const tw = this.tw, hgt = c.y1 - c.y0 + 1, rows = Math.max(2, Math.round(0.07 * hgt));
     let sm = 0, n = 0, lo = 1e9, hi = -1e9;
     for (let y = Math.max(c.y0, c.y1 - rows + 1); y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (cc.labels[y * tw + x] === c.id) { sm += x; n++; if (x < lo) lo = x; if (x > hi) hi = x; }
-    return n ? { mean: sm / n, lo, hi } : { mean: (c.x0 + c.x1) / 2, lo: c.x0, hi: c.x1 };
+    // Bodenkontakt-Band: nur die untersten Zeilen (Sohle), ohne das erhobene Schwungbein
+    const rows2 = Math.max(2, Math.round(0.03 * hgt)); let tlo = 1e9, thi = -1e9;
+    for (let y = Math.max(c.y0, c.y1 - rows2 + 1); y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (cc.labels[y * tw + x] === c.id) { if (x < tlo) tlo = x; if (x > thi) thi = x; }
+    return n ? { mean: sm / n, lo, hi, toeLo: tlo, toeHi: thi } : { mean: (c.x0 + c.x1) / 2, lo: c.x0, hi: c.x1, toeLo: c.x0, toeHi: c.x1 };
   }
   addFrame(rgba, w, h) {
     if (!this.w) this._alloc(w, h);
@@ -1220,10 +1236,24 @@ class Analyzer {
     if (comps.length) {
       const m = comps[0];
       const ft = this._footX(cc, m);
-      Object.assign(t, { present: true, area: m.area, x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, footX: ft.mean, footLo: ft.lo, footHi: ft.hi });
+      Object.assign(t, { present: true, area: m.area, x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, footX: ft.mean, footLo: ft.lo, footHi: ft.hi, toeLo: ft.toeLo, toeHi: ft.toeHi });
       if (comps.length > 1 && comps[1].area > 0.4 * m.area) t.multi = true;
     }
     this.track.push(t);
+    // Kleinbilder (1/3) von Bildern, in denen die Fußspitze nahe an der Absprunglinie ist (für das Absprungbild)
+    if (t.present && this.cal && t.toeHi != null) {
+      const cal0 = this.cal, xl = cal0.xLine || 0, yb = 2 * (t.y1 + 1);
+      const xa = imgToWorld(cal0, 2 * t.toeLo, yb)[0], xb2 = imgToWorld(cal0, 2 * (t.toeHi + 1), yb)[0], xm = Math.max(xa, xb2);
+      if (xm > xl - 1.6 && xm < xl + 0.7) {
+        const w3 = Math.floor(w / 3), h3 = Math.floor(h / 3), d3 = new Uint8ClampedArray(w3 * h3 * 4);
+        for (let y = 0; y < h3; y++) for (let x = 0; x < w3; x++) {
+          const o3 = (y * w3 + x) * 4; let r = 0, g = 0, b = 0;
+          for (let dy = 0; dy < 3; dy++) for (let dx = 0; dx < 3; dx++) { const a = ((3 * y + dy) * w + 3 * x + dx) * 4; r += rgba[a]; g += rgba[a + 1]; b += rgba[a + 2]; }
+          d3[o3] = r / 9; d3[o3 + 1] = g / 9; d3[o3 + 2] = b / 9; d3[o3 + 3] = 255;
+        }
+        this.near.push({ i, w: w3, h: h3, data: d3 }); if (this.near.length > 48) this.near.shift();
+      }
+    }
     // Ringpuffer der letzten Frames
     const slot = this.ring.length < this.o.ring ? null : this.ring.shift();
     const e = slot || { rgba: new Uint8ClampedArray(rgba.length), mask: new Uint8Array(this.mask.length) };
@@ -1397,6 +1427,69 @@ class Analyzer {
     let var_ = 0; for (const k in parts) var_ += parts[k] * parts[k];
     let u95 = 2 * Math.sqrt(var_);
     res.uncertainty = { parts, u95, scaleCmPx: Math.hypot(sc.dXdx, sc.dYdx) * 100, cmPerPxX: Math.abs(sc.dXdx) * 100 };
+
+    // --- Übertreten: vorderste Fußspitze beim letzten Bodenkontakt gegenüber der Absprunglinie
+    {
+      const F = res.foul = { state: 'unknown', margin: null, u95: null, toeX: null, n: 0, frame: null, rear: null, why: '' };
+      const pos = ev.idx ? ev.idx.indexOf(ev.iTakeoff) : -1, thr = 0.035 * personH, seq = [];
+      if (ev.evidence === 'stop' || pos < 1) F.why = 'Der Absprung war im Bild nicht sicher zu erkennen.';
+      else if (res.dirMismatch) F.why = 'Die Laufrichtung passt nicht zur Absprungseite.';
+      else {
+        // vorderste Bodenpunkte je Bild rund um den erkannten Absprung (die Zeitangabe kann um einige Bilder abweichen)
+        const k0 = Math.max(0, pos - Math.ceil(0.45 * o.fps)), k1 = Math.min(ev.idx.length - 1, pos + Math.ceil(0.2 * o.fps));
+        for (let k = k0; k <= k1; k++) {
+          const t = tr[ev.idx[k]]; if (!t || !t.present || t.toeHi == null) { seq.push(null); continue; }
+          const yb = 2 * (t.y1 + 1), pa = [2 * t.toeLo, yb], pb = [2 * (t.toeHi + 1), yb], a = imgToWorld(cal, pa[0], pa[1]), b = imgToWorld(cal, pb[0], pb[1]);
+          const useB = b[0] >= a[0];
+          seq.push({ k, i: ev.idx[k], X: useB ? b[0] : a[0], px: useB ? pb : pa });
+        }
+        // Standphase: Bilder, in denen die Fußspitze fest an derselben Stelle bleibt. Nach dem Abheben läuft sie sofort nach vorn.
+        // Die jüngste solche Phase vor dem Abheben ist der Absprung.
+        const valid = seq.filter(Boolean);
+        let run = [];
+        if (valid.length >= 2) {
+          const sc0 = localScale(cal, valid[0].px[0], valid[0].px[1]), tolS = Math.max(0.03, 3 * 2 * Math.abs(sc0.dXdx)), minLen = Math.max(3, Math.round(0.08 * o.fps));
+          const runs = []; let j = 0;
+          while (j < valid.length) {
+            const cur = [valid[j]]; let m = j + 1;
+            for (; m < valid.length; m++) { const md = median(cur.map(q => q.X).concat(valid[m].X)); if (Math.abs(valid[m].X - md) <= tolS && Math.abs(cur[0].X - md) <= tolS && valid[m].k === cur[cur.length - 1].k + 1) cur.push(valid[m]); else break; }
+            if (cur.length >= minLen) runs.push(cur);
+            j = Math.max(m, j + 1);
+          }
+          if (o.foulDebug) F.dbg = { pos, k0, k1, runs: runs.map(r => [r[0].k, r[r.length - 1].k, +(median(r.map(q => q.X)) * 100).toFixed(0)]), seq: valid.map(q => [q.k, +(q.X * 100).toFixed(0)]), tolS };
+          // Kandidaten: Phasen, die spätestens kurz nach dem erkannten Abheben beginnen (später entstehen im Flug nur Scheinphasen)
+          const cand = runs.filter(r => r[0].k <= pos + Math.max(1, Math.ceil(0.04 * o.fps)) && r[r.length - 1].k >= pos - Math.ceil(0.2 * o.fps));
+          const last = cand[cand.length - 1];
+          if (last) {
+            // nach dem Standfuß muss die Fußspitze deutlich nach vorn davonlaufen (sonst war es kein Abheben)
+            const nxt = valid.find(q => q.k === last[last.length - 1].k + 1);
+            if (nxt && nxt.X - median(last.map(q => q.X)) > 1.5 * tolS) run = last; else F.why = 'Das Abheben des Standfußes war im Bild nicht eindeutig.';
+          }
+        }
+        const xsT = run.map(q => q.X), frs = run;
+        if (xsT.length < 2) F.why = F.why || 'Der Standfuß war im Bild nicht klar zu erkennen.';
+        else {
+          const toeX = median(xsT), spread = Math.max(...xsT) - Math.min(...xsT);
+          const rep = frs.slice().sort((p, q) => Math.abs(p.X - toeX) - Math.abs(q.X - toeX))[0];
+          const scT = localScale(cal, rep.px[0], rep.px[1]), mcT = mcUncertainty(cal, [rep.px], cal.clickSigmaPx, 200, 77)[0];
+          const slantT = Math.abs(scT.dYdx) / Math.max(1e-9, Math.abs(scT.dYdy)), sPar = slantT > 0.03 ? 0.75 * slantT : 0;
+          const sGeo = mcT.sx, sEdgeT = Math.hypot(scT.dXdx * 1.5, scT.dXdy * 1.5), sModel = o.foulModelSigma == null ? 0.035 : o.foulModelSigma;
+          const sCamT = shiftOk ? 0.35 * Math.hypot(scT.dXdx, scT.dXdy) : 1.5 * Math.hypot(scT.dXdx, scT.dXdy);
+          const u = 2 * Math.sqrt(sGeo * sGeo + sEdgeT * sEdgeT + sModel * sModel + sCamT * sCamT + sPar * sPar + (spread / 2) * (spread / 2));
+          const bias = o.foulBias == null ? 0.02 : o.foulBias, tol = o.foulTol || 0;
+          const margin = toeX - bias - xLine - tol;
+          F.toeX = toeX - bias; F.margin = margin; F.u95 = u; F.n = xsT.length; F.frame = frs[frs.length - 1].i; F.px = rep.px; F.spread = spread; F.lineX = xLine; F.q = Math.abs(scT.dXdy) / Math.max(1e-9, Math.abs(scT.dXdx)); F.slant = Math.abs(scT.dYdx) / Math.max(1e-9, Math.abs(scT.dYdy));
+          F.state = margin - u > 0 ? 'foul' : margin + u < 0 ? 'clear' : 'unclear';
+          F.lean = margin > 0 ? 'over' : 'before';
+          if (slantT > 0.08) { F.state = 'unknown'; F.why = 'Die Kamera steht zu schräg zur Sprungrichtung für eine sichere Übertreten-Prüfung. Bitte seitlich aufstellen.'; }
+          else if (margin > 0.6 || margin < -2.0) { F.state = 'unknown'; F.why = 'Die erkannte Fußposition ist unplausibel (zu weit von der Linie entfernt).'; }
+          else if (u > 0.30) { F.state = 'unknown'; F.why = 'Die Fußposition ließ sich im Bild nicht genau genug bestimmen (Unsicherheit über 30 cm).'; }
+          if (o.zoneDepth > 0) F.rear = (toeX - bias) < xLine - o.zoneDepth - u ? true : (toeX - bias) > xLine - o.zoneDepth + u ? false : null;
+          const fi = frs[frs.length - 1].i, nr = this.near.find(q => q.i === fi) || this.near.slice().sort((p, q) => Math.abs(p.i - fi) - Math.abs(q.i - fi))[0];
+          if (nr && Math.abs(nr.i - fi) <= 2) res.takeoffShot = { w: nr.w, h: nr.h, data: nr.data, scale: 1 / 3, i: nr.i };
+        }
+      }
+    }
 
     // --- Plausibilität & Güte
     let level = u95 <= 0.05 ? 3 : u95 <= 0.10 ? 2 : 1; // 3 gut, 2 mittel, 1 unsicher
@@ -1802,7 +1895,7 @@ class SynthScene {
       sun: [0.5, -0.7], shadowStrength: 0.38, imprintContrast: 0.16,
       noise: 2.2, blur: 0.5, shutter: 1 / 500, lightDrift: 0.02, shiftPx: [0, 0], shakePx: 0,
       leadSec: 1.2, tailSec: 4.2, post: 'stand', spray: false,
-      vx: 5.2, vz: 2.5, takeoffX: -0.2, laneY: 0.0, shirt: [205, 45, 45], shorts: [35, 45, 115], extraRefs: 0, skid: 0.08
+      vx: 5.2, vz: 2.5, plant: false, takeoffX: -0.2, laneY: 0.0, shirt: [205, 45, 45], shorts: [35, 45, 115], extraRefs: 0, skid: 0.08
     }, cfg || {});
     S.cam = Object.assign({}, CAMS[S.camName] || CAMS.side, cfg && cfg.cam || {});
     this.rng = mulberry32(S.seed * 7919 + 13);
@@ -1881,6 +1974,8 @@ class SynthScene {
     let { vx, vz } = S;
     const tT = P.tT = S.leadSec + 1.0, xT = S.takeoffX + 0.2, zT = 0.93 + 0.04 * Math.cos(2 * thetaT);
     P.thetaT = thetaT; P.omega = omega; P.xT = xT; P.zT = zT;
+    // Absprungfuß steht in der letzten Standphase fest am Boden (nur mit plant: true)
+    P.tTouch = tT - (Math.PI / 2 + thetaT) / omega; P.plantX = xT - S.vx * (tT - P.tTouch) + 0.30;
     const legDrop = e => 0.92 - 0.34 * e, reach = e => 0.05 + 0.62 * e;
     const solve = (vxx) => {
       const Tf = (vz + Math.sqrt(vz * vz + 2 * g * (zT - 0.58))) / g;
@@ -1938,7 +2033,7 @@ class SynthScene {
     P.imprints.sort((a, b) => a.t - b.t);
     // Fußtrajektorien beim Gehen: Plant-Keys je Fuß
     P.footKeys = [0, 1].map(fi => [{ t: P.tL, x: P.feet[fi].xh, y: P.feet[fi].y }].concat(P.plants.filter(p => p.f === fi).map(p => ({ t: p.t, x: p.x, y: p.y }))));
-    this.truth = { firstX: P.firstX, nearestX: P.nearestX, landingY: yL, tLanding: P.tL, post: S.post, vx: P.vx };
+    this.truth = { firstX: P.firstX, nearestX: P.nearestX, landingY: yL, tLanding: P.tL, post: S.post, vx: P.vx, toeX: S.plant ? P.plantX + 0.31 : P.xT - 0.30 * Math.sin(P.thetaT) + 0.31 };
   }
   _pose(t) {
     const S = this.S, P = this.plan, g = 9.81, J = {};
@@ -1950,6 +2045,7 @@ class SynthScene {
       for (let k = 0; k < 2; k++) {
         const ph = th + (k ? Math.PI : 0), off = -0.30 * Math.sin(ph), zf = 0.20 * Math.max(0, -Math.cos(ph));
         feet[k] = { x: com[0] + off, y: S.laneY + (k ? -0.10 : 0.10), z: zf, pitch: 0.2 * (zf > 0.01 ? 1 : 0) };
+        if (S.plant && k === 0 && t >= P.tTouch) feet[0] = { x: P.plantX, y: S.laneY + 0.10, z: 0, pitch: 0 };
       }
       lean = 0.12; J.armPhase = th; armMode = 'run';
     } else if (t < P.tL) {
@@ -1960,7 +2056,10 @@ class SynthScene {
         const ph = th0 + (k ? Math.PI : 0);
         const s0 = { x: P.xT + (-0.30 * Math.sin(ph)), z: 0.20 * Math.max(0, -Math.cos(ph)) };
         const tx = com[0] + P.reach(e) + (k ? -0.06 : 0), tz = com[2] - P.legDrop(e) + (k ? 0.01 : 0);
-        feet[k] = { x: lerp(s0.x + P.vx * tau, tx, s), y: S.laneY + (k ? -0.10 : 0.10), z: Math.max(0, lerp(s0.z, tz, s)), pitch: lerp(0.2, 0.4, e) };
+        if (S.plant && k === 0) {
+          const sz = ss(tau / 0.10), bx = P.plantX + P.vx * Math.max(0, tau - 0.02);
+          feet[k] = { x: lerp(bx, tx, s), y: S.laneY + 0.10, z: Math.max(0, lerp(0, tz, sz)), pitch: lerp(0, 0.4, e) };
+        } else feet[k] = { x: lerp(s0.x + P.vx * tau, tx, s), y: S.laneY + (k ? -0.10 : 0.10), z: Math.max(0, lerp(s0.z, tz, s)), pitch: lerp(0.2, 0.4, e) };
       }
       lean = lerp(0.12, 0.55, ss(tau / Tf)); armMode = 'fly'; J.flightE = e;
     } else {
@@ -2206,7 +2305,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = ZW;
 'use strict';
 const ZW = window.ZW, $ = id => document.getElementById(id), clamp = ZW.clamp;
 const STORE = 'zwsm.v1';
-const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, jumps: [] };
+const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, foul: true, zoneDepth: 0, jumps: [] };
 let cfg = Object.assign({}, defaults);
 try { const j = JSON.parse(localStorage.getItem(STORE) || 'null'); if (j && typeof j === 'object') cfg = Object.assign({}, defaults, j); } catch (e) { /* kein Speicher */ }
 const persist = () => { try { localStorage.setItem(STORE, JSON.stringify(cfg)); } catch (e) { /* ignorieren */ } };
@@ -2265,7 +2364,7 @@ function syncCfgUi() {
   setSeg(['modeFirst', 'modeNear'], cfg.mode === 'first' ? 'modeFirst' : 'modeNear');
   setSeg(['takeL', 'takeR'], cfg.takeoff === 'left' ? 'takeL' : 'takeR');
   document.querySelectorAll('[data-res]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.res === cfg.res ? 'true' : 'false'));
-  $('cfgPip').checked = !!cfg.pip;
+  $('cfgPip').checked = !!cfg.pip; $('cfgFoul').checked = cfg.foul !== false; $('cfgZone').value = cfg.zoneDepth || 0;
 }
 function readDims(a, b) {
   const L = num($(a).value), W = num($(b).value);
@@ -2327,10 +2426,10 @@ function makeSynthSource(preset) {
   return src;
 }
 const DEMOS = [
-  { name: 'Standard', cfg: {} }, { name: 'Harter Schatten', cfg: { shadowStrength: 0.6, sun: [0.8, -0.4] } },
-  { name: 'Dunkler Sand', cfg: { sand: ZW.SYNTH_SANDS.dunkel, imprintContrast: 0.12 } }, { name: 'Sandspritzer', cfg: { spray: true } },
-  { name: 'Landung mit Sitzen', cfg: { post: 'sit' } }, { name: 'Kamera wackelt', cfg: { shakePx: 0.5, shiftPx: [2.5, 1.5] } },
-  { name: 'Schräge Kamera', cfg: { camName: 'obliqueFront' } }, { name: 'Wenig Kontrast', cfg: { imprintContrast: 0.07, noise: 4 } }
+  { name: 'Standard', cfg: { plant: true } }, { name: 'Übertreten', cfg: { plant: true, takeoffX: 0.16 } }, { name: 'Harter Schatten', cfg: { plant: true, shadowStrength: 0.6, sun: [0.8, -0.4] } },
+  { name: 'Dunkler Sand', cfg: { plant: true, sand: ZW.SYNTH_SANDS.dunkel, imprintContrast: 0.12 } }, { name: 'Sandspritzer', cfg: { plant: true, spray: true } },
+  { name: 'Landung mit Sitzen', cfg: { plant: true, post: 'sit' } }, { name: 'Kamera wackelt', cfg: { plant: true, shakePx: 0.5, shiftPx: [2.5, 1.5] } },
+  { name: 'Schräge Kamera', cfg: { plant: true, camName: 'obliqueFront' } }, { name: 'Wenig Kontrast', cfg: { plant: true, imprintContrast: 0.07, noise: 4 } }
 ];
 let demoIdx = 0;
 
@@ -2425,6 +2524,8 @@ $('pipClose').onclick = () => pipClose();
 $('pipSize').onclick = () => { cfg.pipSize = (clamp(cfg.pipSize | 0, 0, 2) + 1) % 3; persist(); pipPlace(); };
 $('pipDock').onclick = () => pipDetach();
 $('btnPip').onclick = () => { if (pip.on) pipClose(); else if (S.stage === 'analyze' && S.src) pipOpen(pip.title, pip.live, true); };
+$('cfgFoul').addEventListener('change', () => { cfg.foul = $('cfgFoul').checked; persist(); if (S.res) renderFoul(); });
+$('cfgZone').addEventListener('change', () => { const z = num($('cfgZone').value); cfg.zoneDepth = isFinite(z) && z > 0 && z <= 300 ? z : 0; persist(); syncCfgUi(); });
 $('cfgPip').addEventListener('change', () => { cfg.pip = $('cfgPip').checked; persist(); if (!cfg.pip && pip.on) pipClose(); });
 window.addEventListener('resize', () => { if (pip.on && !pip.el.hidden) pipPlace(); });
 
@@ -2600,7 +2701,7 @@ async function goAnalyze() {
   keepAwake(true); pipOpen(src.kind === 'live' ? 'Live-Bild' : src.kind === 'synth' ? 'Simulation' : 'Video', src.kind === 'live');
   const t0 = performance.now();
   try {
-    const an = new ZW.Analyzer(calUsed, { fps: src.fps, mode: cfg.mode, nBg: Math.max(5, Math.round(src.fps * 0.3)), ring: Math.max(10, Math.round(src.fps * 0.6)), refPatches: S.last.patches, refSearch: 30, maxSec: 40 });
+    const an = new ZW.Analyzer(calUsed, { fps: src.fps, mode: cfg.mode, nBg: Math.max(5, Math.round(src.fps * 0.3)), ring: Math.max(10, Math.round(src.fps * 0.6)), refPatches: S.last.patches, refSearch: 30, maxSec: 40, zoneDepth: (cfg.zoneDepth || 0) / 100 });
     let k = 0, lastDraw = 0, state = null;
     const total = src.count;
     while (k < total) {
@@ -2650,7 +2751,7 @@ function currentValue() {
   return { dist, u95: r.uncertainty.u95, grade: r.grade, X: Xl, Y: Yl, manual: false, mode };
 }
 function showResult(res) {
-  S.modeShown = res.mode || cfg.mode; S.manual = null; S.view = 'top'; S.fix = false; setStage('result'); setSeg(['vwTop', 'vwOrig'], 'vwTop');
+  S.modeShown = res.mode || cfg.mode; S.manual = null; S.foulManual = null; S.view = 'top'; S.fix = false; setStage('result'); setSeg(['vwTop', 'vwOrig'], 'vwTop');
   $('resCard').hidden = false; $('resSim').hidden = S.src.kind !== 'synth'; renderResult();
   $('flowCard').hidden = true; // Bühne ausblenden, Ergebnis steht im Mittelpunkt
   $('steps').parentElement.hidden = true;
@@ -2662,6 +2763,7 @@ function renderResult() {
   notes.innerHTML = ''; $('btnFlip').hidden = !r.dirMismatch || (S.src && S.src.kind === 'live');
   const addNote = (lvl, text) => { const li = document.createElement('li'); li.className = lvl; li.innerHTML = (lvl === 'info' ? ICON.info : ICON.warn) + '<span>' + esc(text) + '</span>'; notes.appendChild(li); };
   r.notes.forEach(n => addNote(n.level, n.text));
+  renderFoul();
   if (!r.ok && !r.afterRGBA) {
     dist.innerHTML = '<span style="font-size:.42em">Keine Messung</span>'; u.textContent = ''; ver.className = 'verdict bad'; ver.innerHTML = ICON.bad + '<div><b>Die Aufnahme konnte nicht ausgewertet werden</b><span>Bitte die Hinweise unten beachten und den Sprung erneut aufnehmen.</span></div>';
     $('ruler').hidden = true; $('stage2').hidden = true; $('cv2Hint').textContent = ''; $('btnFix').hidden = true; $('btnMode').hidden = true; $('resKv').innerHTML = ''; $('btnSave').disabled = true; return;
@@ -2677,6 +2779,37 @@ function renderResult() {
   const both = r.firstM !== undefined && Math.abs(r.firstM - r.nearestM) > 0.04;
   $('btnMode').hidden = !both || v.manual; if (both) $('btnMode').textContent = (S.modeShown === 'nearest' ? 'Erster Bodenkontakt zeigen (' + fmtM(r.firstM) + ')' : 'Nächster Abdruck zeigen (' + fmtM(r.nearestM) + ')');
   drawRuler(v); drawResultView(); fillKv(); updateRefOut();
+}
+/* Übertreten: Urteil, Absprungbild, Entscheidung der Lehrkraft */
+function renderFoul() {
+  const box = $('foulBox'), r = S.res, F = r && r.foul;
+  if (cfg.foul === false || !F) { box.hidden = true; return; }
+  box.hidden = false;
+  const cm = x => nf(Math.abs(x) * 100, 0); let cls, title, text;
+  if (F.state === 'clear') { cls = 'good'; title = 'Kein Übertreten erkannt'; text = 'Die Fußspitze stand beim Absprung etwa ' + cm(F.margin) + ' cm vor der Linie (± ' + cm(F.u95) + ' cm).'; }
+  else if (F.state === 'foul') { cls = 'bad'; title = 'Übertreten wahrscheinlich'; text = 'Die Fußspitze stand beim Absprung etwa ' + cm(F.margin) + ' cm jenseits der Linie (± ' + cm(F.u95) + ' cm). Der Versuch ist vermutlich ungültig. Bitte das Absprungbild prüfen.'; }
+  else if (F.state === 'unclear') { cls = 'warn'; title = 'Übertreten nicht sicher zu beurteilen'; text = 'Die Fußspitze stand etwa ' + cm(F.margin) + ' cm ' + (F.margin > 0 ? 'jenseits' : 'vor') + ' der Linie, bei einer Unsicherheit von ± ' + cm(F.u95) + ' cm. Bitte das Absprungbild prüfen.'; }
+  else { cls = 'neutral'; title = 'Übertreten nicht prüfbar'; text = (F.why || 'Der Absprung war im Bild nicht sicher zu erkennen.') + ' Bitte selbst beurteilen.'; }
+  if (F.rear === true) text += ' Der Absprung lag vermutlich vor der Absprungzone (' + nf(cfg.zoneDepth, 0) + ' cm tief).';
+  const ver = $('foulVerdict'); ver.className = 'verdict ' + cls; ver.innerHTML = (cls === 'good' ? ICON.ok : cls === 'neutral' ? ICON.info : ICON.bad) + '<div><b>' + esc(title) + '</b><span>' + esc(text) + '</span></div>';
+  drawFoulShot(); syncFoulManual();
+}
+function syncFoulManual() { $('foulOk').setAttribute('aria-pressed', S.foulManual === 'ok' ? 'true' : 'false'); $('foulBad').setAttribute('aria-pressed', S.foulManual === 'bad' ? 'true' : 'false'); }
+$('foulOk').onclick = () => { S.foulManual = S.foulManual === 'ok' ? null : 'ok'; syncFoulManual(); };
+$('foulBad').onclick = () => { S.foulManual = S.foulManual === 'bad' ? null : 'bad'; syncFoulManual(); };
+function drawFoulShot() {
+  const r = S.res, F = r.foul, sh = r.takeoffShot, c = $('foulCv'), hint = $('foulHint');
+  if (!sh || !F || F.px == null || F.state === 'unknown') { c.hidden = true; hint.textContent = ''; return; }
+  c.hidden = false; const W = 640, H = Math.round(W * sh.h / sh.w); c.width = W; c.height = H;
+  const g = c.getContext('2d'), k = W / sh.w * sh.scale, tmp = document.createElement('canvas'); tmp.width = sh.w; tmp.height = sh.h;
+  tmp.getContext('2d').putImageData(new ImageData(sh.data, sh.w, sh.h), 0, 0); g.imageSmoothingEnabled = true; g.drawImage(tmp, 0, 0, W, H);
+  const cal = r.cal, xl = F.lineX || 0, Y0 = -0.4, Y1 = cal.worldPts[1][1] + 0.4, P = (X, Y) => { const q = ZW.worldToImg(cal, X, Y); return [q[0] * k, q[1] * k]; };
+  const u = F.u95 || 0, a = P(xl - u, Y0), b = P(xl - u, Y1), c2 = P(xl + u, Y1), d = P(xl + u, Y0);
+  g.fillStyle = 'rgba(192,53,47,.22)'; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.lineTo(c2[0], c2[1]); g.lineTo(d[0], d[1]); g.closePath(); g.fill();
+  const l0 = P(xl, Y0), l1 = P(xl, Y1); g.strokeStyle = '#ff5a52'; g.lineWidth = 3; g.beginPath(); g.moveTo(l0[0], l0[1]); g.lineTo(l1[0], l1[1]); g.stroke();
+  const t = [F.px[0] * k, F.px[1] * k]; g.fillStyle = '#f2c230'; g.strokeStyle = '#161205'; g.lineWidth = 2; g.beginPath(); g.arc(t[0], t[1], 6, 0, 7); g.fill(); g.stroke();
+  g.font = '600 15px Barlow, system-ui, sans-serif'; g.fillStyle = '#fff'; g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineWidth = 3; g.textAlign = 'left'; g.strokeText('Fußspitze', t[0] + 10, t[1] - 8); g.fillText('Fußspitze', t[0] + 10, t[1] - 8);
+  hint.textContent = 'Bild beim letzten Bodenkontakt. Rote Linie: Absprunglinie, helle Fläche: Unsicherheit. Gelber Punkt: erkannte Fußspitze.';
 }
 function fillKv() {
   const r = S.res, kv = $('resKv'), rows = [];
@@ -2787,6 +2920,7 @@ $('btnSave').onclick = () => {
   const v = currentValue(); if (!v || S.saved) { if (S.saved) toast('Dieser Sprung ist schon gespeichert.'); return; }
   const ref = num($('inRef').value), f = ZW.formatResult(v.dist, v.u95, v.grade);
   const j = { t: Date.now(), m: f.cm / 100, u: Math.round(v.u95 * 1000) / 10, g: v.grade, mode: v.manual ? 'manuell' : (S.modeShown || 'first'), ref: isFinite(ref) ? ref : null, name: $('inName').value.trim(), sim: S.src && S.src.kind === 'synth', truth: S.src && S.src.truth ? (S.modeShown === 'nearest' ? S.src.truth.firstX : S.src.truth.firstX) : null };
+  const F = S.res && S.res.foul; if (cfg.foul !== false && F) { j.foul = F.state; if (F.margin != null && F.state !== 'unknown') j.foulM = Math.round(F.margin * 100); } if (S.foulManual) j.foulDec = S.foulManual;
   cfg.jumps.unshift(j); cfg.jumps = cfg.jumps.slice(0, 300); persist(); S.saved = true; updateCount(); toast('Sprung gespeichert.'); $('inRef').value = ''; $('inName').value = '';
 };
 function updateCount() { $('jumpCount').textContent = cfg.jumps.length ? '(' + cfg.jumps.length + ')' : ''; }
@@ -2798,15 +2932,15 @@ function renderJumps() {
   const rows = cfg.jumps.map((j, i) => {
     const d = j.ref !== null && j.ref !== undefined ? (j.m - j.ref) * 100 : null, cls = j.g === 'gut' ? 'good' : j.g === 'mittel' ? 'warn' : 'bad';
     const dt = new Date(j.t), ds = dt.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ' + dt.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-    return '<tr><td class="num">' + (cfg.jumps.length - i) + '</td><td>' + esc(j.name || ds) + (j.sim ? ' <span class="sim">Sim</span>' : '') + '</td><td class="num"><b>' + nf(j.m, 2) + ' m</b></td><td class="num">± ' + nf(j.u, 0) + '</td><td><span class="chip ' + cls + '">' + (j.g === 'gut' ? 'zuverlässig' : j.g) + '</span></td><td class="num">' + (j.ref != null ? nf(j.ref, 2) + ' m' : '–') + '</td><td class="num">' + (d !== null ? (d >= 0 ? '+' : '') + nf(d, 1) + ' cm' : '–') + '</td><td><button class="btn sm ghost" data-del="' + i + '" aria-label="Sprung löschen">×</button></td></tr>';
+    return '<tr><td class="num">' + (cfg.jumps.length - i) + '</td><td>' + esc(j.name || ds) + (j.sim ? ' <span class="sim">Sim</span>' : '') + (j.foulDec === 'bad' ? '<div class="fl"><span class="chip bad">Übertreten</span></div>' : j.foulDec === 'ok' ? '' : j.foul === 'foul' ? '<div class="fl"><span class="chip warn">Übertreten?</span></div>' : '') + '</td><td class="num"><b>' + nf(j.m, 2) + ' m</b></td><td class="num">± ' + nf(j.u, 0) + '</td><td><span class="chip ' + cls + '">' + (j.g === 'gut' ? 'zuverlässig' : j.g) + '</span></td><td class="num">' + (j.ref != null ? nf(j.ref, 2) + ' m' : '–') + '</td><td class="num">' + (d !== null ? (d >= 0 ? '+' : '') + nf(d, 1) + ' cm' : '–') + '</td><td><button class="btn sm ghost" data-del="' + i + '" aria-label="Sprung löschen">×</button></td></tr>';
   }).join('');
   box.innerHTML = '<div class="tablewrap"><table><thead><tr><th class="num">Nr.</th><th>Name</th><th class="num">Weite</th><th class="num">± cm</th><th>Güte</th><th class="num">Maßband</th><th class="num">Diff.</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   box.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => { cfg.jumps.splice(+b.dataset.del, 1); persist(); updateCount(); renderJumps(); }));
 }
 $('btnClear').onclick = async () => { if (!cfg.jumps.length) return; const ok = await modal('<h2 style="margin:0 0 6px">Liste leeren?</h2><p class="muted">Alle ' + cfg.jumps.length + ' gespeicherten Sprünge werden gelöscht.</p>', [{ label: 'Abbrechen', value: false }, { label: 'Löschen', value: true, primary: true }]); if (ok) { cfg.jumps = []; persist(); updateCount(); renderJumps(); } };
 $('btnCsv').onclick = async () => {
-  const head = 'Nr;Datum;Name;Weite_m;Unsicherheit_cm;Güte;Wertung;Massband_m;Abweichung_cm;Simulation';
-  const lines = cfg.jumps.slice().reverse().map((j, i) => [i + 1, new Date(j.t).toISOString().slice(0, 16).replace('T', ' '), (j.name || '').replace(/;/g, ','), nf(j.m, 2), nf(j.u, 0), j.g, j.mode, j.ref != null ? nf(j.ref, 2) : '', j.ref != null ? nf((j.m - j.ref) * 100, 1) : '', j.sim ? 'ja' : ''].join(';'));
+  const head = 'Nr;Datum;Name;Weite_m;Unsicherheit_cm;Güte;Wertung;Massband_m;Abweichung_cm;Simulation;Uebertreten_Auto;Fussspitze_zur_Linie_cm;Uebertreten_Entscheidung';
+  const lines = cfg.jumps.slice().reverse().map((j, i) => [i + 1, new Date(j.t).toISOString().slice(0, 16).replace('T', ' '), (j.name || '').replace(/;/g, ','), nf(j.m, 2), nf(j.u, 0), j.g, j.mode, j.ref != null ? nf(j.ref, 2) : '', j.ref != null ? nf((j.m - j.ref) * 100, 1) : '', j.sim ? 'ja' : '', j.foul === 'foul' ? 'wahrscheinlich' : j.foul === 'clear' ? 'nein' : j.foul === 'unclear' ? 'unsicher' : j.foul === 'unknown' ? 'nicht pruefbar' : '', j.foulM != null ? j.foulM : '', j.foulDec === 'bad' ? 'Uebertreten' : j.foulDec === 'ok' ? 'gueltig' : ''].join(';'));
   const text = [head].concat(lines).join('\n');
   await modal('<h2 style="margin:0 0 8px">Sprungliste</h2><textarea id="csvTa" readonly>' + esc(text) + '</textarea>', [{ label: 'Schließen', value: 0 }, { label: 'Kopieren', value: 1, primary: true }]).then(async v => { if (v) { try { await navigator.clipboard.writeText(text); toast('Kopiert.'); } catch (e) { toast('Kopieren nicht möglich. Text im Feld markieren und kopieren.'); } } });
 };
