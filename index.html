@@ -2960,7 +2960,7 @@ function renderCalib() {
   const q = qualityOf(r);
   let msg;
   if (c.reused) msg = 'Kalibrierung übernommen.';
-  else if (c.snapped) msg = 'Zone erkannt und an den Linien eingerastet (' + (c.nSides || 4) + ' von 4 Seiten). Die rote Linie muss an der Absprunglinie liegen, sonst unten „links/rechts“ umstellen. Ziehe eine Ecke, falls etwas nicht stimmt.';
+  else if (c.snapped) msg = 'Zone erkannt und an den Linien eingerastet (' + (c.nSides || 4) + ' von 4 Seiten). Die rote Linie muss genau an der Kante des schwarzen Absprungbalkens liegen, sonst unten „links/rechts“ umstellen. Ziehe eine Ecke, falls etwas nicht stimmt.';
   else if (c.simHand) msg = 'Simulation: Die Ecken wurden so gesetzt, wie du sie mit der Lupe von Hand setzen würdest (Streuung etwa 1,5 Bildpunkte).';
   else if (c.detected) msg = 'Zone erkannt, aber die Linien sind nicht klar zu sehen. Ziehe die Ecken genau auf die Eckpunkte der Markierung.';
   else msg = 'Die Zone wurde nicht automatisch gefunden. Ziehe die vier Ecken auf die Eckpunkte deiner Markierung. Die Lupe zeigt dir die Stelle.';
@@ -3208,7 +3208,7 @@ function drawResultView() {
   if (S.view === 'orig') { drawOriginal(r, v); return; }
   const gd = r.grid || { x0: -0.3, x1: cal.worldPts[2][0] + 1, y0: -0.5, y1: cal.worldPts[1][1] + 0.5, res: 0.01 };
   if (!topCache || topCache.r !== r) { topCache = { r, td: ZW.renderTopDown(cal, r.afterRGBA, w, h, r.shift, gd) }; }
-  const td = topCache.td, res = gd.res, X0 = -0.45, X1 = Math.min(gd.x1, Math.max(((v ? v.X : cal.worldPts[2][0] / 2) + 1.1), 2.2)), sx0 = Math.max(0, Math.round((X0 - gd.x0) / res)), sx1 = Math.min(td.w, Math.round((X1 - gd.x0) / res));
+  const td = topCache.td, res = gd.res, X0 = 0, X1 = Math.min(gd.x1, Math.max(((v ? v.X : cal.worldPts[2][0] / 2) + 1.1), 2.2)), sx0 = Math.max(0, Math.round((X0 - gd.x0) / res)), sx1 = Math.min(td.w, Math.round((X1 - gd.x0) / res));
   const cw = sx1 - sx0, chh = td.h; cv2.width = cw; cv2.height = chh; $('stage2').style.aspectRatio = cw + ' / ' + chh;
   const tmp = document.createElement('canvas'); tmp.width = td.w; tmp.height = td.h; tmp.getContext('2d').putImageData(new ImageData(td.data, td.w, td.h), 0, 0);
   c2.imageSmoothingEnabled = true; c2.drawImage(tmp, sx0, 0, cw, chh, 0, 0, cw, chh);
