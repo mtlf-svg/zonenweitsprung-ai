@@ -1,4 +1,39 @@
-<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style></head><body><title>Zonenweitsprung AI</title>
+<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
+<style id="zonensprung-editorial-collage">
+/* Editorial landing composition – CSS only; app functionality remains untouched. */
+#tab-measure{position:relative;isolation:isolate;padding-top:clamp(10px,2vw,24px)}
+#tab-measure:before{
+ position:relative;z-index:2;display:block;
+ width:100%;max-width:1180px;
+ font-size:clamp(66px,14.4vw,184px)!important;
+ line-height:.76!important;letter-spacing:-.105em!important;
+ margin:0 auto clamp(34px,6vw,78px)!important;
+ text-shadow:0 2px 30px rgba(0,0,0,.08);
+}
+#tab-measure:after{
+ content:"";position:absolute;z-index:0;pointer-events:none;
+ top:clamp(-8px,1vw,12px);left:50%;transform:translateX(-50%);
+ width:min(62vw,650px);height:clamp(210px,28vw,330px);
+ opacity:.82;
+ background:
+ linear-gradient(90deg,transparent 0 34%,rgba(255,255,255,.07) 34.2% 34.7%,transparent 35%),
+ linear-gradient(145deg,transparent 0 48%,rgba(255,255,255,.08) 48.2% 48.8%,transparent 49%),
+ linear-gradient(180deg,rgba(0,0,0,.05),rgba(0,0,0,.45)),
+ linear-gradient(115deg,#5e625f 0 24%,#24272a 24% 43%,#8c8d88 43% 62%,#292b2d 62% 100%);
+ clip-path:polygon(5% 0,38% 0,38% 27%,100% 27%,100% 88%,58% 88%,58% 100%,21% 100%,21% 63%,0 63%);
+ filter:grayscale(1);
+}
+#tab-measure>.grid{position:relative;z-index:1}
+#idleCard{position:relative;z-index:2}
+#idleCard .btn.big{background:var(--ink)!important;color:var(--bg)!important}
+#idleCard .btn.big:hover{opacity:.9}
+#guideCard svg{filter:grayscale(.8);opacity:.88}
+#flowCard,#resCard{backdrop-filter:blur(8px)}
+@media(max-width:700px){
+ #tab-measure:before{font-size:clamp(54px,15vw,104px)!important;line-height:.8!important;margin-bottom:32px!important}
+ #tab-measure:after{width:78vw;height:190px;top:0;opacity:.62}
+}
+</style></head><body><title>Zonenweitsprung AI</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="claude:search" content="Messwerkzeug für Weitsprung im Schulsport: Smartphone-Video eines Sprungs aufnehmen oder auswählen, Sprungzone kalibrieren, die Sprungweite in Zentimetern mit Genauigkeitsangabe berechnen lassen. Sprungliste, Genauigkeitstest mit Maßband-Vergleich, eingebaute Simulation zum Ausprobieren. Beim Messen läuft das Video in einem verschiebbaren Fenster, das sich wo möglich als eigenes Fenster lösen lässt. Maßband-Optik mit Teal und Gelb, helles und dunkles Design.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap">
