@@ -1175,6 +1175,19 @@ function findImprint(p) {
     comps.push({ id: c, cells: cc.area[c], areaCm2: area, ix0: cc.x0[c], ix1: cc.x1[c], iy0: cc.y0[c], iy1: cc.y1[c],
       cx: p.x0 + (cc.sx[c] / cc.area[c] + 0.5) * res, cy: p.y0 + (cc.sy[c] / cc.area[c] + 0.5) * res });
   }
+  // Form-Plausibilitätsprüfung: Ein Fußabdruck ist ein begrenzter, kompakter
+  // Bodenkontakt. Große, flächige oder extrem langgezogene Schattenkanten
+  // werden nicht als Abdruck-Kandidat weiterverarbeitet.
+  let shadowShapeSuppressed = 0;
+  for (let k = comps.length - 1; k >= 0; k--) {
+    const c = comps[k];
+    const spanX = (c.ix1 - c.ix0 + 1) * res * 100;
+    const spanY = (c.iy1 - c.iy0 + 1) * res * 100;
+    const longSide = Math.max(spanX, spanY), shortSide = Math.max(1, Math.min(spanX, spanY));
+    const aspect = longSide / shortSide;
+    const footprintLike = c.areaCm2 <= 700 && longSide <= 65 && shortSide >= 3 && aspect <= 5.5;
+    if (!footprintLike) { comps.splice(k, 1); shadowShapeSuppressed++; }
+  }
   for (const c of comps) {
     const cols = new Int32Array(nx); let sumD = 0;
     for (let j = c.iy0; j <= c.iy1; j++) for (let i = c.ix0; i <= c.ix1; i++) {
@@ -1191,7 +1204,7 @@ function findImprint(p) {
     c.snr = (sumD / c.cells) / Math.max(sigma, 1e-4);
     c.contrast = sumD / c.cells;
   }
-  return { ok: true, nx, ny, x0: p.x0, y0: p.y0, res, mask, labels: cc.labels, comps, sigma, thr, validFrac: vals.length * 4 / n, occludedCells: occl, outCells: nOut, nCells: n, shadowSuppressed };
+  return { ok: true, nx, ny, x0: p.x0, y0: p.y0, res, mask, labels: cc.labels, comps, sigma, thr, validFrac: vals.length * 4 / n, occludedCells: occl, outCells: nOut, nCells: n, shadowSuppressed, shadowShapeSuppressed };
 }
 
 /* ------------------------------------------------ Eckpunkt-Verfeinerung (Unterpixel) */
