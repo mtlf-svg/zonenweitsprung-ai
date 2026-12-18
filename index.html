@@ -1747,10 +1747,14 @@ class Analyzer {
     const fLo = Elo - 0.05, fHi = Ehi + 0.05, fLen = Math.max(0.15, fHi - fLo);
     const ovl = c => Math.max(0, Math.min(c.maxX, fHi) - Math.max(c.minX, fLo));
     let grp = comps.filter(c => ovl(c) >= 0.5 * Math.min(c.maxX - c.minX, fLen) && Math.abs(c.cy - E[1]) < 1.6);
-    let farFromFoot = false;
-    if (!grp.length) {
-      farFromFoot = true;
-      const byD = comps.slice().sort((a, b) => dist(a) - dist(b)); grp = [byD[0]];
+    // Sicherheitsabbruch statt einen entfernten Kandidaten zu erzwingen:
+    // Ein Schatten (oder eine andere fremde Struktur) darf nicht allein deshalb
+    // zum Messergebnis werden, weil er der nächstgelegene erkannte Bereich ist.
+    const farFromFoot = grp.length === 0;
+    if (farFromFoot) {
+      res.status = 'unreliable';
+      note('error', 'Kein Abdruck passt zur Fußposition des Springers im Video. Der erkannte Bereich könnte ein Schatten sein. Bitte Aufnahme und Landepunkt prüfen; es wird keine automatische Weite ausgegeben.');
+      return res;
     }
     const first = grp.reduce((m, c) => (c.minX < m.minX ? c : m), grp[0]);
     const behind = comps.filter(c => c.minX <= Ehi + 0.30 && c.maxX >= Elo - 1.2 && Math.abs(c.cy - E[1]) < 1.2);
