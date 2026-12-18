@@ -1,0 +1,156 @@
+
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="Messwerkzeug für Weitsprung im Schulsport: Smartphone-Video eines Sprungs aufnehmen oder auswählen, Sprungzone kalibrieren, die Sprungweite in Zentimetern mit Genauigkeitsangabe berechnen lassen. Sprungliste, Genauigkeitstest mit Maßband-Vergleich, eingebaute Simulation zum Ausprobieren. Beim Messen läuft das Video in einem verschiebbaren Fenster, das sich wo möglich als eigenes Fenster lösen lässt. Ein zweites Handy lässt sich per Link oder QR-Code als zweite Kamera verbinden und prüft das Übertreten der Absprunglinie aus einem anderen Blickwinkel. Maßband-Optik mit Teal und Gelb, helles und dunkles Design.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap">
+<style><!--APP_CSS--></style>
+
+<style id="zonensprung-visual-refresh">
+/* Editorial dark direction inspired by the supplied reference. Visual-only CSS. */
+:root{
+ color-scheme:dark;
+ --bg:#111115;--surface:#19191f;--surface-2:#222229;
+ --ink:#e7e6eb;--muted:#9999a3;--line:#34343c;
+ --accent:#d9e879;--accent-ink:#171912;--accent-soft:#343a24;
+ --tape:#d9e879;--tape-ink:#171912;
+ --good:#a8d7b4;--good-soft:#24352a;
+ --warn:#e8c77d;--warn-soft:#3c3423;
+ --bad:#ee9992;--bad-soft:#422827;
+ --stage:#08080b;--shadow:0 12px 38px rgba(0,0,0,.18);
+ --r:2px;
+}
+:root[data-theme="light"]{
+ color-scheme:light;
+ --bg:#f1f0ed;--surface:#faf9f6;--surface-2:#e8e6e1;
+ --ink:#202025;--muted:#77777e;--line:#d8d6d0;
+ --accent:#4f6250;--accent-ink:#fff;--accent-soft:#e2e8df;
+ --tape:#dce98b;--tape-ink:#20251a;
+ --good:#3e7950;--good-soft:#e4eee5;
+ --warn:#8b682c;--warn-soft:#f3ead7;
+ --bad:#a74d48;--bad-soft:#f4e3e1;
+ --stage:#111115;--shadow:0 8px 28px rgba(25,25,25,.055);
+}
+*{box-sizing:border-box}
+html{background:var(--bg);scroll-behavior:smooth}
+body{
+ background:
+ radial-gradient(ellipse at 50% 0%,rgba(255,255,255,.035),transparent 42%),
+ var(--bg)!important;
+ color:var(--ink)!important;
+ font-family:Inter,"Helvetica Neue",Arial,sans-serif!important;
+ font-size:15px;line-height:1.55;letter-spacing:-.012em;
+}
+.wrap{max-width:1320px!important;padding:clamp(18px,4vw,56px)!important;margin:0 auto!important;position:relative}
+.top{
+ position:relative;display:flex;align-items:center;gap:14px;
+ padding:8px 0 clamp(34px,6vw,82px);border:0;
+}
+.top:after{
+ display:none;content:"";
+ color:var(--muted);font-size:10px;letter-spacing:.18em;font-weight:600;
+}
+.mark{width:30px;height:30px;border-radius:50%;background:var(--accent);color:var(--accent-ink);box-shadow:none}
+.mark svg{width:18px;height:18px}
+.top h1{
+ font:500 clamp(26px,4vw,38px)/.95 Inter,"Helvetica Neue",Arial,sans-serif;
+ letter-spacing:-.075em;color:var(--ink);text-transform:none;
+}
+.top small{font-size:11px;letter-spacing:.045em;color:var(--muted);margin-top:7px}
+.top .chip{border-color:var(--line)}
+#tab-measure{position:relative}
+#tab-measure:before{
+ content:"WEITSPRUNG";
+ white-space:pre;display:block;
+ font:500 clamp(64px,14.2vw,190px)/.77 Inter,"Helvetica Neue",Arial,sans-serif;
+ letter-spacing:-.095em;color:var(--ink);opacity:.94;
+ max-width:1100px;margin:0 auto clamp(35px,6vw,76px);
+ pointer-events:none;
+}
+.grid{gap:22px}
+@media(min-width:920px){.grid.two{grid-template-columns:minmax(0,1.42fr) minmax(290px,.78fr);gap:24px}}
+.card{
+ background:var(--surface)!important;border:1px solid var(--line)!important;
+ border-radius:3px!important;padding:clamp(18px,2.4vw,30px)!important;
+ box-shadow:none!important;min-width:0;
+}
+.card + .card{margin-top:18px}
+.card h2{
+ font:500 22px/1.1 Inter,"Helvetica Neue",Arial,sans-serif;
+ letter-spacing:-.055em;text-transform:none;color:var(--ink);margin-bottom:17px;
+}
+.card h3{font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:var(--muted);font-weight:650}
+p,.muted,.small{color:var(--muted)}
+#idleCard{background:transparent!important;border:0!important;padding:0!important;margin:0 0 24px;box-shadow:none!important}
+#idleCard .btn.big{
+ min-height:76px;width:min(100%,520px);justify-content:space-between;
+ padding:0 24px;font:500 clamp(23px,3vw,34px)/1 Inter,"Helvetica Neue",Arial,sans-serif;
+ letter-spacing:-.055em;text-transform:none;border-radius:2px!important;
+}
+#idleCard .btn.big svg{width:27px;height:27px}
+#idleCard>p{max-width:560px;margin:13px 0 18px!important;font-size:13px}
+#idleCard .row{max-width:760px;gap:8px}
+.btn,button{
+ border-radius:2px!important;font-weight:550!important;letter-spacing:-.01em;
+ transition:background .18s ease,border-color .18s ease,opacity .18s ease!important;
+}
+.btn{min-height:44px;padding:0 16px}
+.btn.primary{background:var(--accent)!important;color:var(--accent-ink)!important;box-shadow:none}
+.btn.tape{background:var(--accent)!important;color:var(--accent-ink)!important}
+.btn.ghost{background:transparent!important;border:1px solid var(--line)!important;color:var(--ink)}
+.btn:hover,button:hover{transform:none!important;filter:none;opacity:.82;box-shadow:none}
+.btn.big{border-radius:2px!important}
+.stage{border-radius:2px!important;background:var(--stage);box-shadow:none;outline:1px solid rgba(255,255,255,.09);outline-offset:-1px}
+.hud .chip{border:1px solid rgba(255,255,255,.14);border-radius:2px;background:rgba(10,10,14,.82);color:#eee}
+.steps{gap:0}
+.steps li{border-top:1px solid var(--line);font-size:11px;letter-spacing:.04em;padding:9px 5px 0}
+.steps li.on{border-color:var(--accent);color:var(--ink)}
+.steps li.done{border-color:var(--good)}
+.phase span,.chip{border-radius:2px!important}
+.phase span{background:var(--surface-2);border:1px solid var(--line);font-size:11px}
+.phase span.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.field label{font-size:10px;letter-spacing:.11em;text-transform:uppercase;font-weight:650;color:var(--muted)}
+.field input,.field select,input,select,textarea{
+ background:var(--bg)!important;color:var(--ink)!important;
+ border:1px solid var(--line)!important;border-radius:2px!important;min-height:44px;
+}
+.seg{background:var(--surface-2);border:1px solid var(--line);border-radius:2px;padding:2px}
+.seg button{border-radius:1px!important}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--bg);box-shadow:none}
+.result{background:var(--surface)!important;border:1px solid var(--line)!important;border-radius:3px!important}
+.result .dist{font-weight:500;letter-spacing:-.075em}
+.result .dist small{font-weight:500}
+.verdict,.notes li{border-radius:2px}
+.bar{border-radius:0;background:var(--surface-2)}
+.bar>i{background:var(--accent)}
+.tablewrap{border:1px solid var(--line);border-radius:2px;overflow-x:auto}
+table{font-size:13px}
+th,td{padding:12px 10px;border-bottom:1px solid var(--line)}
+th{font-size:9px;letter-spacing:.14em}
+tr:last-child td{border-bottom:0}
+.guide svg{border-radius:2px;filter:saturate(.55)}
+.guide ol{line-height:1.7}
+#setupCard{background:transparent!important;border-color:var(--line)!important}
+details.set>summary{font:500 19px/1.2 Inter,"Helvetica Neue",Arial,sans-serif;letter-spacing:-.04em;text-transform:none}
+.tabs{
+ background:rgba(17,17,21,.94);backdrop-filter:blur(16px);
+ border-top:1px solid #34343c;
+}
+.tabs button{font-size:10px;letter-spacing:.06em;text-transform:uppercase}
+.tabs button[aria-selected="true"]{color:var(--accent)}
+.tabs button[aria-selected="true"]::before{height:2px;background:var(--accent);border-radius:0}
+.toast{border-radius:2px}
+.modal .box{border-radius:3px}
+a{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media(max-width:700px){
+ .wrap{padding:16px!important}
+ .top{padding-bottom:35px}
+ .top:after{display:none}
+ #tab-measure:before{font-size:clamp(54px,15vw,100px);margin-bottom:34px}
+ .grid{gap:14px}
+ .card{padding:17px!important}
+ #idleCard .btn.big{min-height:66px}
+ #idleCard .row>*{flex:1 1 135px}
+ .tabs button{min-height:58px}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+</style>

@@ -1,0 +1,174 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ATHREON — Every Movement. Measured.</title><meta name="description" content="ATHREON — Every Movement. Measured. Athletic performance technology for every discipline."><style>:root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
+<style id="zonensprung-editorial-collage">
+/* Editorial landing composition – CSS only; app functionality remains untouched. */
+#tab-measure{position:relative;isolation:isolate;padding-top:clamp(10px,2vw,24px)}
+#tab-measure:before{
+ position:relative;z-index:2;display:block;
+ width:100%;max-width:1180px;
+ font-size:clamp(66px,14.4vw,184px)!important;
+ line-height:.76!important;letter-spacing:-.105em!important;
+ margin:0 auto clamp(34px,6vw,78px)!important;
+ text-shadow:0 2px 30px rgba(0,0,0,.08);
+}
+#tab-measure:after{
+ content:"";position:absolute;z-index:0;pointer-events:none;
+ top:clamp(-8px,1vw,12px);left:50%;transform:translateX(-50%);
+ width:min(62vw,650px);height:clamp(210px,28vw,330px);
+ opacity:.82;
+ background:
+ linear-gradient(90deg,transparent 0 34%,rgba(255,255,255,.07) 34.2% 34.7%,transparent 35%),
+ linear-gradient(145deg,transparent 0 48%,rgba(255,255,255,.08) 48.2% 48.8%,transparent 49%),
+ linear-gradient(180deg,rgba(0,0,0,.05),rgba(0,0,0,.45)),
+ linear-gradient(115deg,#5e625f 0 24%,#24272a 24% 43%,#8c8d88 43% 62%,#292b2d 62% 100%);
+ clip-path:polygon(5% 0,38% 0,38% 27%,100% 27%,100% 88%,58% 88%,58% 100%,21% 100%,21% 63%,0 63%);
+ filter:grayscale(1);
+}
+#tab-measure>.grid{position:relative;z-index:1}
+#idleCard{position:relative;z-index:2}
+#idleCard .btn.big{background:var(--ink)!important;color:var(--bg)!important}
+#idleCard .btn.big:hover{opacity:.9}
+#guideCard svg{filter:grayscale(.8);opacity:.88}
+#flowCard,#resCard{backdrop-filter:blur(8px)}
+@media(max-width:700px){
+ #tab-measure:before{font-size:clamp(54px,15vw,104px)!important;line-height:.8!important;margin-bottom:32px!important}
+ #tab-measure:after{width:78vw;height:190px;top:0;opacity:.62}
+}
+</style>
+<style id="athreon-premium-design">
+/* ATHREON premium visual system — CSS only; measurement and hardware logic untouched. */
+:root{
+ color-scheme:light;
+ --bg:#f4f6f8;--surface:#ffffff;--surface-2:#edf1f4;
+ --ink:#101d2d;--muted:#536477;--line:#d8e0e7;
+ --accent:#b9e34b;--accent-ink:#14200a;--accent-soft:#edf6d7;
+ --tape:#b9e34b;--tape-ink:#14200a;
+ --good:#167347;--good-soft:#e1f3e9;
+ --warn:#8a5a08;--warn-soft:#fff1d2;
+ --bad:#a62d35;--bad-soft:#fbe5e6;
+ --stage:#091321;--shadow:0 10px 32px rgba(16,29,45,.07);
+ --r:18px;
+}
+:root[data-theme="dark"]{
+ color-scheme:dark;
+ --bg:#0b1220;--surface:#121e2e;--surface-2:#1b2a3d;
+ --ink:#f2f6fb;--muted:#a9b8c9;--line:#2c3c50;
+ --accent:#c6ed62;--accent-ink:#14200a;--accent-soft:#29391c;
+ --tape:#c6ed62;--tape-ink:#14200a;
+ --good:#72d59d;--good-soft:#173b2c;
+ --warn:#f0c66c;--warn-soft:#42351b;
+ --bad:#ff9298;--bad-soft:#45252b;
+ --stage:#050b14;--shadow:0 12px 34px rgba(0,0,0,.24);
+}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){
+ color-scheme:dark;
+ --bg:#0b1220;--surface:#121e2e;--surface-2:#1b2a3d;
+ --ink:#f2f6fb;--muted:#a9b8c9;--line:#2c3c50;
+ --accent:#c6ed62;--accent-ink:#14200a;--accent-soft:#29391c;
+ --tape:#c6ed62;--tape-ink:#14200a;
+ --good:#72d59d;--good-soft:#173b2c;
+ --warn:#f0c66c;--warn-soft:#42351b;
+ --bad:#ff9298;--bad-soft:#45252b;
+ --stage:#050b14;--shadow:0 12px 34px rgba(0,0,0,.24);
+}}
+html,body{background:var(--bg)!important;color:var(--ink)!important}
+body{font-family:Inter,"Helvetica Neue",Arial,sans-serif!important;letter-spacing:-.012em}
+.wrap{max-width:1440px!important;padding:clamp(18px,4vw,64px)!important;padding-bottom:112px!important}
+.top{padding:8px 0 clamp(30px,5vw,58px)!important;gap:14px!important}
+.mark{width:42px!important;height:42px!important;border-radius:13px!important;background:var(--ink)!important;color:var(--accent)!important}
+.top h1{font-size:clamp(25px,2.4vw,34px)!important;font-weight:750!important;letter-spacing:-.075em!important}
+.top small{font-size:11px!important;letter-spacing:.13em!important;text-transform:uppercase!important;font-weight:650!important;color:var(--muted)!important}
+#tab-measure{padding-top:0!important}
+#tab-measure:before{
+ font-size:clamp(64px,11vw,148px)!important;line-height:.84!important;
+ letter-spacing:-.095em!important;font-weight:750!important;
+ color:var(--ink)!important;opacity:1!important;
+ max-width:1200px!important;margin:0 auto clamp(34px,5vw,58px)!important;
+ text-shadow:none!important;position:relative!important;z-index:2!important;
+}
+#tab-measure:after{
+ width:min(48vw,560px)!important;height:clamp(170px,23vw,260px)!important;
+ opacity:.24!important;filter:none!important;
+ background:
+ linear-gradient(90deg,transparent 0 24%,rgba(185,227,75,.9) 24.2% 24.8%,transparent 25%),
+ linear-gradient(135deg,transparent 0 48%,rgba(16,29,45,.2) 48.2% 49%,transparent 49.2%),
+ linear-gradient(135deg,#dce5ed 0 32%,#b9c9d6 32% 56%,#e9eef2 56% 100%)!important;
+ clip-path:polygon(10% 0,100% 0,100% 72%,72% 72%,72% 100%,0 100%,0 34%)!important;
+}
+.grid{gap:20px!important}
+@media(min-width:920px){.grid.two{grid-template-columns:minmax(0,1.35fr) minmax(310px,.85fr)!important;gap:24px!important}}
+.card,.result{
+ background:var(--surface)!important;border:1px solid var(--line)!important;
+ border-radius:var(--r)!important;padding:clamp(18px,2.3vw,28px)!important;
+ box-shadow:var(--shadow)!important;
+}
+.card h2{font-size:21px!important;font-weight:700!important;letter-spacing:-.045em!important;text-transform:none!important;color:var(--ink)!important;margin-bottom:16px!important}
+.card h3{font-size:11px!important;letter-spacing:.09em!important;color:var(--muted)!important}
+#idleCard{background:transparent!important;border:0!important;box-shadow:none!important;padding:0!important}
+#idleCard .btn.big{
+ width:min(100%,560px)!important;min-height:78px!important;
+ border-radius:14px!important;padding:0 24px!important;
+ justify-content:space-between!important;
+ font-size:clamp(22px,2.5vw,30px)!important;font-weight:700!important;
+ letter-spacing:-.045em!important;box-shadow:0 8px 22px rgba(16,29,45,.12)!important;
+}
+#idleCard .btn.big svg{width:28px!important;height:28px!important}
+#idleCard>p{max-width:580px!important;font-size:14px!important;line-height:1.65!important;color:var(--muted)!important}
+.btn,button{border-radius:11px!important;font-weight:650!important;letter-spacing:-.01em!important;transition:transform .16s ease,background .16s ease,border-color .16s ease,box-shadow .16s ease!important}
+.btn{min-height:46px!important;padding:0 17px!important}
+.btn.primary,.btn.tape{background:var(--accent)!important;color:var(--accent-ink)!important;border:1px solid var(--accent)!important}
+.btn.ghost{background:transparent!important;border:1px solid var(--line)!important;color:var(--ink)!important}
+.btn:not([disabled]):hover,button:not([disabled]):hover{opacity:1!important;transform:translateY(-1px)!important;box-shadow:0 5px 14px rgba(16,29,45,.09)!important}
+.btn:not([disabled]):active,button:not([disabled]):active{transform:translateY(0)!important}
+.chip,.phase span,.sim{border-radius:999px!important}
+.stage{border-radius:14px!important;outline:1px solid rgba(255,255,255,.1)!important;box-shadow:0 12px 28px rgba(0,0,0,.12)!important}
+.hud .chip{border-radius:8px!important}
+.steps li{border-top:2px solid var(--line)!important;font-size:12px!important;font-weight:650!important}
+.steps li.on{border-color:var(--accent)!important;color:var(--ink)!important}
+.steps li.done{border-color:var(--good)!important}
+.phase span{padding:6px 11px!important;border:1px solid var(--line)!important;font-size:11px!important}
+.phase span.on{background:var(--accent)!important;color:var(--accent-ink)!important;border-color:var(--accent)!important}
+.field label{font-size:11px!important;letter-spacing:.07em!important;color:var(--muted)!important}
+.field input,.field select,input,select,textarea{
+ border-radius:10px!important;border:1px solid var(--line)!important;
+ background:var(--bg)!important;color:var(--ink)!important;min-height:46px!important;
+}
+.seg{border-radius:11px!important;padding:3px!important}
+.seg button{border-radius:8px!important}
+.seg button[aria-pressed="true"]{background:var(--ink)!important;color:var(--bg)!important}
+.result .dist{font-weight:750!important;letter-spacing:-.075em!important}
+.verdict,.notes li{border-radius:11px!important}
+.bar{border-radius:99px!important;overflow:hidden}
+.bar>i{background:var(--accent)!important}
+.tablewrap{border:1px solid var(--line)!important;border-radius:12px!important}
+table{font-size:14px!important}
+th,td{padding:12px 10px!important}
+th{font-size:10px!important;letter-spacing:.09em!important}
+.guide svg{border-radius:12px!important}
+details.set>summary{font-size:18px!important;font-weight:650!important;letter-spacing:-.035em!important;text-transform:none!important}
+.tabs{
+ background:color-mix(in srgb,var(--surface) 92%,transparent)!important;
+ backdrop-filter:blur(18px)!important;border-top:1px solid var(--line)!important;
+ box-shadow:0 -8px 28px rgba(16,29,45,.06)!important;
+}
+.tabs .in{max-width:720px!important}
+.tabs button{font-size:11px!important;letter-spacing:.04em!important;text-transform:none!important;font-weight:650!important}
+.tabs button[aria-selected="true"]{color:var(--ink)!important}
+.tabs button[aria-selected="true"]::before{height:3px!important;background:var(--accent)!important;border-radius:0 0 4px 4px!important}
+.toast{border-radius:12px!important}
+.modal .box{border-radius:18px!important;border:1px solid var(--line)!important}
+a{color:var(--accent)!important}
+:focus-visible{outline:3px solid var(--accent)!important;outline-offset:3px!important}
+@media(max-width:700px){
+ .wrap{padding:16px!important;padding-bottom:100px!important}
+ .top{padding-bottom:30px!important}
+ #tab-measure:before{font-size:clamp(54px,13.5vw,94px)!important;line-height:.88!important;margin-bottom:30px!important}
+ #tab-measure:after{width:72vw!important;height:150px!important;opacity:.17!important}
+ .grid{gap:14px!important}
+ .card{padding:17px!important}
+ #idleCard .btn.big{min-height:68px!important;width:100%!important}
+ #idleCard .row>*{flex:1 1 135px!important}
+ .tabs button{min-height:58px!important}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+</style>
+</head><body>

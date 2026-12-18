@@ -4,11 +4,12 @@
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 17h18M3 17v-4M8 17v-2.5M13 17v-4M18 17v-2.5M21 17v-4"/><path d="M5 7l3-3 3 3M8 4v8" opacity=".0"/></svg>
     </div>
     <div>
-      <h1>Zonenweitsprung AI</h1>
-      <small>Sprungweite per Smartphone-Video, lokal im Browser</small>
+      <h1>ATHREON</h1>
+      <small>Every Movement. Measured.</small>
     </div>
     <div class="sp"></div>
     <span class="chip" id="calChip" hidden></span>
+    <button class="chip linkchip" id="linkChip" type="button" hidden></button>
   </header>
 
   <!-- ============ Tab: Messen ============ -->
@@ -27,6 +28,7 @@
             <button class="btn" id="btnPick" type="button">Video aus Galerie</button>
             <button class="btn ghost" id="btnDemo" type="button">Demo-Sprung <span class="sim">Simulation</span></button>
           </div>
+          <div class="row" style="margin-top:10px;align-items:center"><button class="btn" id="btnLink" type="button">Zweites Handy verbinden</button><span class="small muted" style="flex:1 1 200px">Eine zweite Kamera beurteilt das Übertreten aus einem anderen Blickwinkel.</span></div>
         </section>
 
         <!-- Ablauf: Bühne -->
@@ -84,9 +86,17 @@
           <div class="verdict" id="resVerdict"></div>
           <div id="foulBox" class="foul" hidden>
             <h3 style="margin-top:6px">Übertreten beim Absprung</h3>
+            <div class="verdict" id="fusedVerdict" style="margin-top:8px" hidden></div>
+            <p class="small" id="ownLabel" style="margin:10px 0 0;font-weight:600" hidden></p>
             <div class="verdict" id="foulVerdict" style="margin-top:8px"></div>
             <canvas class="foulcv" id="foulCv" width="640" height="360" hidden></canvas>
             <p class="small muted" id="foulHint" style="margin:6px 0 0"></p>
+            <div id="peerBox" hidden>
+              <p class="small" id="peerTitle" style="margin:16px 0 0;font-weight:600"></p>
+              <div class="verdict" id="peerVerdict" style="margin-top:8px"></div>
+              <img class="foulcv" id="peerImg" alt="Absprungbild der zweiten Kamera" hidden>
+              <p class="small muted" id="peerNote" style="margin:6px 0 0"></p>
+            </div>
             <div class="row" style="margin-top:8px;align-items:center"><span class="small" style="font-weight:600">Entscheidung:</span><div class="seg"><button type="button" id="foulOk" aria-pressed="false">Gültig</button><button type="button" id="foulBad" aria-pressed="false">Übertreten</button></div></div>
           </div>
           <ul class="notes" id="resNotes"></ul>
@@ -148,6 +158,9 @@
           <h3>Video-Fenster</h3>
           <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgPip" checked> Video beim Messen in einem schwebenden Fenster zeigen</label>
           <p class="small muted" style="margin:8px 0 0">Das Fenster lässt sich verschieben und in der Größe ändern. Wo der Browser es erlaubt, kann es als eigenes Fenster neben anderen Apps laufen. Bei der Live-Aufnahme bleibt der Bildschirm an.</p>
+          <h3>Zweites Handy</h3>
+          <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgStun" checked> Auch über Mobilfunk oder fremde Netze verbinden</label>
+          <p class="small muted" style="margin:8px 0 0">Beim Verbinden fragt der Browser einen öffentlichen Auskunftsdienst (STUN von Google) nach seiner Netzadresse. Ohne diese Option klappt die Verbindung nur im selben WLAN. Videos und Bilder gehen nie über einen Server, nur die Ergebnisse laufen direkt von Handy zu Handy.</p>
           <h3>Übertreten</h3>
           <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgFoul" checked> Übertreten beim Absprung prüfen</label>
           <div class="field" style="width:200px;margin-top:8px"><label for="cfgZone">Absprungzone, Tiefe (cm)</label><input id="cfgZone" type="text" inputmode="decimal" autocomplete="off" value="0"></div>

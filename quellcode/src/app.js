@@ -1,9 +1,9 @@
-/* Zonenweitsprung AI: Oberfläche. Kern: core.js, zone.js, synth.js (Simulation). */
+/* ATHREON interface. Core: core.js, zone.js, synth.js (Simulation). */
 (function () {
 'use strict';
 const ZW = window.ZW, $ = id => document.getElementById(id), clamp = ZW.clamp;
 const STORE = 'zwsm.v1';
-const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, foul: true, zoneDepth: 0, jumps: [] };
+const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, foul: true, zoneDepth: 0, stun: true, jumps: [] };
 let cfg = Object.assign({}, defaults);
 try { const j = JSON.parse(localStorage.getItem(STORE) || 'null'); if (j && typeof j === 'object') cfg = Object.assign({}, defaults, j); } catch (e) { /* kein Speicher */ }
 const persist = () => { try { localStorage.setItem(STORE, JSON.stringify(cfg)); } catch (e) { /* ignorieren */ } };
@@ -62,7 +62,7 @@ function syncCfgUi() {
   setSeg(['modeFirst', 'modeNear'], cfg.mode === 'first' ? 'modeFirst' : 'modeNear');
   setSeg(['takeL', 'takeR'], cfg.takeoff === 'left' ? 'takeL' : 'takeR');
   document.querySelectorAll('[data-res]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.res === cfg.res ? 'true' : 'false'));
-  $('cfgPip').checked = !!cfg.pip; $('cfgFoul').checked = cfg.foul !== false; $('cfgZone').value = cfg.zoneDepth || 0;
+  $('cfgPip').checked = !!cfg.pip; $('cfgFoul').checked = cfg.foul !== false; $('cfgZone').value = cfg.zoneDepth || 0; $('cfgStun').checked = cfg.stun !== false;
 }
 function readDims(a, b) {
   const L = num($(a).value), W = num($(b).value);
@@ -301,7 +301,7 @@ function renderCalib() {
   const q = qualityOf(r);
   let msg;
   if (c.reused) msg = 'Kalibrierung übernommen.';
-  else if (c.snapped) msg = 'Zone erkannt und an den Linien eingerastet (' + (c.nSides || 4) + ' von 4 Seiten). Die rote Linie muss an der Absprunglinie liegen, sonst unten „links/rechts“ umstellen. Ziehe eine Ecke, falls etwas nicht stimmt.';
+  else if (c.snapped) msg = 'Zone erkannt und an den Linien eingerastet (' + (c.nSides || 4) + ' von 4 Seiten). Die rote Linie muss genau an der Kante des schwarzen Absprungbalkens liegen, sonst unten „links/rechts“ umstellen. Ziehe eine Ecke, falls etwas nicht stimmt.';
   else if (c.simHand) msg = 'Simulation: Die Ecken wurden so gesetzt, wie du sie mit der Lupe von Hand setzen würdest (Streuung etwa 1,5 Bildpunkte).';
   else if (c.detected) msg = 'Zone erkannt, aber die Linien sind nicht klar zu sehen. Ziehe die Ecken genau auf die Eckpunkte der Markierung.';
   else msg = 'Die Zone wurde nicht automatisch gefunden. Ziehe die vier Ecken auf die Eckpunkte deiner Markierung. Die Lupe zeigt dir die Stelle.';
@@ -417,7 +417,7 @@ async function goAnalyze() {
     }
     if (S.cancel) { S.busy = false; toast('Abgebrochen.'); return resetAll(); }
     setPhase('sand'); $('anBar').style.width = '100%'; $('anMsg').textContent = 'Sandabdruck wird ausgewertet …'; await tick(); await tick();
-    const res = an.finish(); res.msTotal = performance.now() - t0; res.frames = k; res.msPerFrame = res.msTotal / Math.max(1, k); res.srcName = src.name; res.imgW = src.w; res.imgH = src.h;
+    const res = an.finish(); res.msTotal = performance.now() - t0; res.frames = k; res.msPerFrame = res.msTotal / Math.max(1, k); res.srcName = src.name; res.imgW = src.w; res.imgH = src.h; res.wallEnd = Date.now(); if (src._w0 && res.events && res.events.tTakeoff != null) res.wallTake = src._w0 + 1000 * res.events.tTakeoff;
     if (src.kind === 'live') stopLive();
     S.res = res; S.busy = false; showResult(res);
   } catch (err) {
@@ -454,6 +454,7 @@ function showResult(res) {
   $('flowCard').hidden = true; // Bühne ausblenden, Ergebnis steht im Mittelpunkt
   $('steps').parentElement.hidden = true;
   setTimeout(() => $('resCard').scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+  linkShare();
 }
 function renderResult() {
   const r = S.res, v = currentValue(); $('flowCard').hidden = true;
@@ -479,26 +480,32 @@ function renderResult() {
   drawRuler(v); drawResultView(); fillKv(); updateRefOut();
 }
 /* Übertreten: Urteil, Absprungbild, Entscheidung der Lehrkraft */
-function renderFoul() {
-  const box = $('foulBox'), r = S.res, F = r && r.foul;
-  if (cfg.foul === false || !F) { box.hidden = true; return; }
-  box.hidden = false;
-  const cm = x => nf(Math.abs(x) * 100, 0); let cls, title, text;
+const cmAbs = x => nf(Math.abs(x) * 100, 0);
+function foulText(F) {
+  const cm = cmAbs; let cls, title, text;
   if (F.state === 'clear') { cls = 'good'; title = 'Kein Übertreten erkannt'; text = 'Die Fußspitze stand beim Absprung etwa ' + cm(F.margin) + ' cm vor der Linie (± ' + cm(F.u95) + ' cm).'; }
   else if (F.state === 'foul') { cls = 'bad'; title = 'Übertreten wahrscheinlich'; text = 'Die Fußspitze stand beim Absprung etwa ' + cm(F.margin) + ' cm jenseits der Linie (± ' + cm(F.u95) + ' cm). Der Versuch ist vermutlich ungültig. Bitte das Absprungbild prüfen.'; }
   else if (F.state === 'unclear') { cls = 'warn'; title = 'Übertreten nicht sicher zu beurteilen'; text = 'Die Fußspitze stand etwa ' + cm(F.margin) + ' cm ' + (F.margin > 0 ? 'jenseits' : 'vor') + ' der Linie, bei einer Unsicherheit von ± ' + cm(F.u95) + ' cm. Bitte das Absprungbild prüfen.'; }
   else { cls = 'neutral'; title = 'Übertreten nicht prüfbar'; text = (F.why || 'Der Absprung war im Bild nicht sicher zu erkennen.') + ' Bitte selbst beurteilen.'; }
+  return { cls, title, text };
+}
+function renderFoul() {
+  const box = $('foulBox'), r = S.res, F = r && r.foul;
+  if (cfg.foul === false || !F) { box.hidden = true; return; }
+  box.hidden = false;
+  const ft = foulText(F), cls = ft.cls, title = ft.title; let text = ft.text;
   if (F.rear === true) text += ' Der Absprung lag vermutlich vor der Absprungzone (' + nf(cfg.zoneDepth, 0) + ' cm tief).';
   const ver = $('foulVerdict'); ver.className = 'verdict ' + cls; ver.innerHTML = (cls === 'good' ? ICON.ok : cls === 'neutral' ? ICON.info : ICON.bad) + '<div><b>' + esc(title) + '</b><span>' + esc(text) + '</span></div>';
-  drawFoulShot(); syncFoulManual();
+  drawFoulShot(); syncFoulManual(); renderPeer();
 }
 function syncFoulManual() { $('foulOk').setAttribute('aria-pressed', S.foulManual === 'ok' ? 'true' : 'false'); $('foulBad').setAttribute('aria-pressed', S.foulManual === 'bad' ? 'true' : 'false'); }
 $('foulOk').onclick = () => { S.foulManual = S.foulManual === 'ok' ? null : 'ok'; syncFoulManual(); };
 $('foulBad').onclick = () => { S.foulManual = S.foulManual === 'bad' ? null : 'bad'; syncFoulManual(); };
-function drawFoulShot() {
-  const r = S.res, F = r.foul, sh = r.takeoffShot, c = $('foulCv'), hint = $('foulHint');
-  if (!sh || !F || F.px == null || F.state === 'unknown') { c.hidden = true; hint.textContent = ''; return; }
-  c.hidden = false; const W = 640, H = Math.round(W * sh.h / sh.w); c.width = W; c.height = H;
+/* Absprungbild mit Linie, Unsicherheit und Fußspitze auf ein Canvas zeichnen (auch für das Senden an das zweite Handy) */
+function paintFoulShot(c, r, W) {
+  const F = r && r.foul, sh = r && r.takeoffShot;
+  if (!sh || !F || F.px == null || F.state === 'unknown') return false;
+  W = W || 640; const H = Math.round(W * sh.h / sh.w); c.width = W; c.height = H;
   const g = c.getContext('2d'), k = W / sh.w * sh.scale, tmp = document.createElement('canvas'); tmp.width = sh.w; tmp.height = sh.h;
   tmp.getContext('2d').putImageData(new ImageData(sh.data, sh.w, sh.h), 0, 0); g.imageSmoothingEnabled = true; g.drawImage(tmp, 0, 0, W, H);
   const cal = r.cal, xl = F.lineX || 0, Y0 = -0.4, Y1 = cal.worldPts[1][1] + 0.4, P = (X, Y) => { const q = ZW.worldToImg(cal, X, Y); return [q[0] * k, q[1] * k]; };
@@ -507,7 +514,12 @@ function drawFoulShot() {
   const l0 = P(xl, Y0), l1 = P(xl, Y1); g.strokeStyle = '#ff5a52'; g.lineWidth = 3; g.beginPath(); g.moveTo(l0[0], l0[1]); g.lineTo(l1[0], l1[1]); g.stroke();
   const t = [F.px[0] * k, F.px[1] * k]; g.fillStyle = '#f2c230'; g.strokeStyle = '#161205'; g.lineWidth = 2; g.beginPath(); g.arc(t[0], t[1], 6, 0, 7); g.fill(); g.stroke();
   g.font = '600 15px Barlow, system-ui, sans-serif'; g.fillStyle = '#fff'; g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineWidth = 3; g.textAlign = 'left'; g.strokeText('Fußspitze', t[0] + 10, t[1] - 8); g.fillText('Fußspitze', t[0] + 10, t[1] - 8);
-  hint.textContent = 'Bild beim letzten Bodenkontakt. Rote Linie: Absprunglinie, helle Fläche: Unsicherheit. Gelber Punkt: erkannte Fußspitze.';
+  return true;
+}
+function drawFoulShot() {
+  const c = $('foulCv'), hint = $('foulHint');
+  if (!paintFoulShot(c, S.res)) { c.hidden = true; hint.textContent = ''; return; }
+  c.hidden = false; hint.textContent = 'Bild beim letzten Bodenkontakt. Rote Linie: Absprunglinie, helle Fläche: Unsicherheit. Gelber Punkt: erkannte Fußspitze.';
 }
 function fillKv() {
   const r = S.res, kv = $('resKv'), rows = [];
@@ -549,7 +561,7 @@ function drawResultView() {
   if (S.view === 'orig') { drawOriginal(r, v); return; }
   const gd = r.grid || { x0: -0.3, x1: cal.worldPts[2][0] + 1, y0: -0.5, y1: cal.worldPts[1][1] + 0.5, res: 0.01 };
   if (!topCache || topCache.r !== r) { topCache = { r, td: ZW.renderTopDown(cal, r.afterRGBA, w, h, r.shift, gd) }; }
-  const td = topCache.td, res = gd.res, X0 = -0.45, X1 = Math.min(gd.x1, Math.max(((v ? v.X : cal.worldPts[2][0] / 2) + 1.1), 2.2)), sx0 = Math.max(0, Math.round((X0 - gd.x0) / res)), sx1 = Math.min(td.w, Math.round((X1 - gd.x0) / res));
+  const td = topCache.td, res = gd.res, X0 = 0, X1 = Math.min(gd.x1, Math.max(((v ? v.X : cal.worldPts[2][0] / 2) + 1.1), 2.2)), sx0 = Math.max(0, Math.round((X0 - gd.x0) / res)), sx1 = Math.min(td.w, Math.round((X1 - gd.x0) / res));
   const cw = sx1 - sx0, chh = td.h; cv2.width = cw; cv2.height = chh; $('stage2').style.aspectRatio = cw + ' / ' + chh;
   const tmp = document.createElement('canvas'); tmp.width = td.w; tmp.height = td.h; tmp.getContext('2d').putImageData(new ImageData(td.data, td.w, td.h), 0, 0);
   c2.imageSmoothingEnabled = true; c2.drawImage(tmp, sx0, 0, cw, chh, 0, 0, cw, chh);
@@ -619,6 +631,8 @@ $('btnSave').onclick = () => {
   const ref = num($('inRef').value), f = ZW.formatResult(v.dist, v.u95, v.grade);
   const j = { t: Date.now(), m: f.cm / 100, u: Math.round(v.u95 * 1000) / 10, g: v.grade, mode: v.manual ? 'manuell' : (S.modeShown || 'first'), ref: isFinite(ref) ? ref : null, name: $('inName').value.trim(), sim: S.src && S.src.kind === 'synth', truth: S.src && S.src.truth ? (S.modeShown === 'nearest' ? S.src.truth.firstX : S.src.truth.firstX) : null };
   const F = S.res && S.res.foul; if (cfg.foul !== false && F) { j.foul = F.state; if (F.margin != null && F.state !== 'unknown') j.foulM = Math.round(F.margin * 100); } if (S.foulManual) j.foulDec = S.foulManual;
+  const pr = LK.link && LK.link.state === 'open' && cfg.foul !== false && F ? peerFor(S.res) : null;
+  if (pr) { const pf = pr.p.foul; if (pf) j.foul2 = pf.state; if (pr.p.dist) j.dist2 = Math.round(pr.p.dist.m * 100) / 100; const fz = ZW.fuseFoul([F, pf]); if (fz.n) { j.foul = fz.conflict ? 'unclear' : fz.state; j.foulM = Math.round(fz.margin * 100); } }
   cfg.jumps.unshift(j); cfg.jumps = cfg.jumps.slice(0, 300); persist(); S.saved = true; updateCount(); toast('Sprung gespeichert.'); $('inRef').value = ''; $('inName').value = '';
 };
 function updateCount() { $('jumpCount').textContent = cfg.jumps.length ? '(' + cfg.jumps.length + ')' : ''; }
@@ -637,8 +651,8 @@ function renderJumps() {
 }
 $('btnClear').onclick = async () => { if (!cfg.jumps.length) return; const ok = await modal('<h2 style="margin:0 0 6px">Liste leeren?</h2><p class="muted">Alle ' + cfg.jumps.length + ' gespeicherten Sprünge werden gelöscht.</p>', [{ label: 'Abbrechen', value: false }, { label: 'Löschen', value: true, primary: true }]); if (ok) { cfg.jumps = []; persist(); updateCount(); renderJumps(); } };
 $('btnCsv').onclick = async () => {
-  const head = 'Nr;Datum;Name;Weite_m;Unsicherheit_cm;Güte;Wertung;Massband_m;Abweichung_cm;Simulation;Uebertreten_Auto;Fussspitze_zur_Linie_cm;Uebertreten_Entscheidung';
-  const lines = cfg.jumps.slice().reverse().map((j, i) => [i + 1, new Date(j.t).toISOString().slice(0, 16).replace('T', ' '), (j.name || '').replace(/;/g, ','), nf(j.m, 2), nf(j.u, 0), j.g, j.mode, j.ref != null ? nf(j.ref, 2) : '', j.ref != null ? nf((j.m - j.ref) * 100, 1) : '', j.sim ? 'ja' : '', j.foul === 'foul' ? 'wahrscheinlich' : j.foul === 'clear' ? 'nein' : j.foul === 'unclear' ? 'unsicher' : j.foul === 'unknown' ? 'nicht pruefbar' : '', j.foulM != null ? j.foulM : '', j.foulDec === 'bad' ? 'Uebertreten' : j.foulDec === 'ok' ? 'gueltig' : ''].join(';'));
+  const head = 'Nr;Datum;Name;Weite_m;Unsicherheit_cm;Güte;Wertung;Massband_m;Abweichung_cm;Simulation;Uebertreten_Auto;Fussspitze_zur_Linie_cm;Uebertreten_Entscheidung;Uebertreten_Kamera2;Weite_Kamera2_m';
+  const lines = cfg.jumps.slice().reverse().map((j, i) => [i + 1, new Date(j.t).toISOString().slice(0, 16).replace('T', ' '), (j.name || '').replace(/;/g, ','), nf(j.m, 2), nf(j.u, 0), j.g, j.mode, j.ref != null ? nf(j.ref, 2) : '', j.ref != null ? nf((j.m - j.ref) * 100, 1) : '', j.sim ? 'ja' : '', j.foul === 'foul' ? 'wahrscheinlich' : j.foul === 'clear' ? 'nein' : j.foul === 'unclear' ? 'unsicher' : j.foul === 'unknown' ? 'nicht pruefbar' : '', j.foulM != null ? j.foulM : '', j.foulDec === 'bad' ? 'Uebertreten' : j.foulDec === 'ok' ? 'gueltig' : '', j.foul2 === 'foul' ? 'wahrscheinlich' : j.foul2 === 'clear' ? 'nein' : j.foul2 === 'unclear' ? 'unsicher' : j.foul2 === 'unknown' ? 'nicht pruefbar' : '', j.dist2 != null ? nf(j.dist2, 2) : ''].join(';'));
   const text = [head].concat(lines).join('\n');
   await modal('<h2 style="margin:0 0 8px">Sprungliste</h2><textarea id="csvTa" readonly>' + esc(text) + '</textarea>', [{ label: 'Schließen', value: 0 }, { label: 'Kopieren', value: 1, primary: true }]).then(async v => { if (v) { try { await navigator.clipboard.writeText(text); toast('Kopiert.'); } catch (e) { toast('Kopieren nicht möglich. Text im Feld markieren und kopieren.'); } } });
 };
@@ -720,13 +734,204 @@ async function startLive() {
     holder.remove(); cancelAnimationFrame(S.live.raf); g.drawImage(v, 0, 0, W, H); const first = g.getImageData(0, 0, W, H).data;
     const src = { kind: 'live', w: W, h: H, fps: 20, native: 20, count: Infinity, name: 'Live-Kamera', _t: 0, _n: 0, _t0: 0,
       async first() { return first; },
-      async frame() { const now = performance.now(); if (this._n === 0) this._t0 = now; const target = this._t0 + this._n * 50; if (target > now) await sleep(target - now); this._n++; g.drawImage(v, 0, 0, W, H); const el = (performance.now() - this._t0) / 1000; if (this._n > 10) this.fps = clamp(this._n / el, 6, 30); return g.getImageData(0, 0, W, H).data; },
+      async frame() { const now = performance.now(); if (this._n === 0) { this._t0 = now; this._w0 = Date.now(); } const target = this._t0 + this._n * 50; if (target > now) await sleep(target - now); this._n++; g.drawImage(v, 0, 0, W, H); const el = (performance.now() - this._t0) / 1000; if (this._n > 10) this.fps = clamp(this._n / el, 6, 30); return g.getImageData(0, 0, W, H).data; },
       async restart() { }, dispose() { } };
     $('btnStopLive').onclick = () => { S.stopLive = true; src.count = src._n + 1; };
     await beginCalibration(src);
   };
 }
 $('btnLive').onclick = () => startLive();
+
+/* ------------------------------------------------------------------ Zweites Handy (zweite Kamera) */
+const LK = { link: null, inbox: [], bc: null, dlg: null, role: 'main', view: 'main', offerUrl: '', answerUrl: '', msg: '', msgCls: '', wasOpen: false };
+const peerName = () => (LK.link && LK.link.peer && LK.link.peer.name) || 'Zweites Handy';
+function setLkMsg(t, c) { LK.msg = t || ''; LK.msgCls = c || ''; renderLkDialog(); }
+function newLink() {
+  if (LK.link) LK.link.close(true);
+  const l = LK.link = new ZW.Link({ stun: cfg.stun !== false }); LK.inbox = []; LK.wasOpen = false; LK.offerUrl = ''; LK.answerUrl = '';
+  l.onState((st, info) => { if (l === LK.link) onLinkState(st, info); });
+  l.onMessage(m => { if (l === LK.link) onLinkMsg(m); });
+  return l;
+}
+function onLinkState(st, info) {
+  if (st === 'open' && !LK.wasOpen) {
+    LK.wasOpen = true; LK.msg = ''; LK.msgCls = ''; toast('Zweite Kamera verbunden.');
+    if (LK.role === 'join' && LK.dlg) LK.dlg.close();
+    if (S.res) linkShare();
+  } else if (st === 'lost') toast('Verbindung zur zweiten Kamera unterbrochen.', 5000);
+  else if (st === 'failed') { LK.msg = 'Die Verbindung ist fehlgeschlagen. Beide Handys müssen im selben WLAN sein (kein Gastnetz). Oder in den Einstellungen „Auch über Mobilfunk oder fremde Netze verbinden“ einschalten.'; LK.msgCls = 'bad'; }
+  linkChip(); renderLkDialog(); if (S.stage === 'result') renderPeer();
+}
+function linkChip() {
+  const c = $('linkChip'), l = LK.link, st = l ? l.state : 'idle', b = $('btnLink');
+  const show = l && (st === 'open' || st === 'lost' || st === 'failed');
+  c.hidden = !show; b.textContent = st === 'open' ? 'Zweite Kamera: ' + peerName() + ' verbunden' : 'Zweites Handy verbinden';
+  if (!show) return;
+  c.className = 'chip linkchip ' + (st === 'open' ? 'good' : st === 'lost' ? 'warn' : 'bad');
+  c.textContent = st === 'open' ? peerName() + ' verbunden' : st === 'lost' ? 'Verbindung unterbrochen' : 'Verbindung fehlgeschlagen';
+}
+/* Daten vom anderen Handy sind nicht vertrauenswürdig: nur erwartete Felder und Typen übernehmen */
+function cleanPeer(m) {
+  const fin = x => typeof x === 'number' && isFinite(x), p = { id: String(m.id).slice(0, 24), name: String(m.name || 'Handy').slice(0, 24), wallEnd: fin(m.wallEnd) ? m.wallEnd : null, wallTake: fin(m.wallTake) ? m.wallTake : null, dist: null, foul: null, img: null, rx: Date.now() };
+  if (m.dist && fin(m.dist.m) && fin(m.dist.u95)) p.dist = { m: m.dist.m, u95: m.dist.u95, grade: ['gut', 'mittel', 'unsicher'].includes(m.dist.grade) ? m.dist.grade : 'unsicher' };
+  if (m.foul && ['clear', 'foul', 'unclear', 'unknown'].includes(m.foul.state)) p.foul = { state: m.foul.state, margin: fin(m.foul.margin) ? m.foul.margin : null, u95: fin(m.foul.u95) ? m.foul.u95 : null, why: String(m.foul.why || '').slice(0, 200) };
+  if (p.foul && p.foul.state !== 'unknown' && (p.foul.margin == null || p.foul.u95 == null)) p.foul.state = 'unknown';
+  if (typeof m.img === 'string' && m.img.length < 250000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.img)) p.img = m.img;
+  return p;
+}
+function onLinkMsg(m) {
+  if (!m || m.k !== 'res' || m.id == null) return;
+  const p = cleanPeer(m), i = LK.inbox.findIndex(x => x.id === p.id && x.name === p.name);
+  if (i >= 0) LK.inbox[i] = p; else LK.inbox.push(p);
+  if (LK.inbox.length > 20) LK.inbox.shift();
+  if (S.stage === 'result' && S.res) { renderPeer(); if (peerFor(S.res)) toast('Ergebnis der zweiten Kamera ist da.'); }
+}
+/* eigenes Ergebnis an das andere Handy schicken */
+function linkShare() {
+  const l = LK.link; if (!l || l.state !== 'open' || !S.res) return;
+  const r = S.res, v = currentValue(), F = r.foul, msg = { k: 'res', id: String(r.wallEnd || Date.now()), wallEnd: r.wallEnd || Date.now(), wallTake: r.wallTake || null, name: ZW.deviceName(), dist: v ? { m: v.dist, u95: v.u95, grade: v.grade } : null, foul: null, img: null };
+  if (cfg.foul !== false && F) {
+    msg.foul = { state: F.state, margin: F.margin == null ? null : F.margin, u95: F.u95 == null ? null : F.u95, why: F.why || '' };
+    try { const c = document.createElement('canvas'); if (paintFoulShot(c, r, 480)) msg.img = c.toDataURL('image/jpeg', 0.78); } catch (e) { /* ohne Bild */ }
+  }
+  l.send(msg);
+}
+/* Welches Ergebnis des anderen Handys gehört zu diesem Sprung? Beide Absprungzeiten (Uhren abgeglichen), sonst die Zeit der Auswertung. */
+function peerFor(r) {
+  const l = LK.link; if (!l || !r) return null; let best = null, bs = Infinity, exact = false;
+  for (const p of LK.inbox) {
+    let d, ex = false;
+    if (r.wallTake && p.wallTake) { d = Math.abs(r.wallTake - l.toLocal(p.wallTake)); ex = true; if (d > 4000) continue; }
+    else if (r.wallEnd && p.wallEnd) { d = Math.abs(r.wallEnd - l.toLocal(p.wallEnd)); if (d > 60000) continue; } else continue;
+    const sc = ex ? d : 1e5 + d; if (sc < bs) { bs = sc; best = p; exact = ex; }
+  }
+  return best ? { p: best, exact } : null;
+}
+const sgnCm = x => (x > 0 ? '+' : x < 0 ? '−' : '') + cmAbs(x) + ' cm';
+function fusedText(F, pf, name) {
+  const fz = ZW.fuseFoul([F, pf]);
+  if (!fz.n) return { cls: 'neutral', title: 'Übertreten nicht prüfbar', text: 'Keine der beiden Kameras konnte den Absprung sicher beurteilen. Bitte selbst beurteilen.' };
+  const who = fz.n === 2 ? 'Beide Kameras zusammen' : fz.used[0] === 0 ? 'Nur diese Kamera konnte es beurteilen' : 'Nur die zweite Kamera (' + name + ') konnte es beurteilen', u = cmAbs(fz.u95);
+  if (fz.conflict) return { cls: 'warn', title: 'Die beiden Kameras widersprechen sich', text: 'Diese Kamera: ' + sgnCm(F.margin) + ', zweite Kamera: ' + sgnCm(pf.margin) + ' zur Linie (plus heißt jenseits). Bitte beide Absprungbilder ansehen und selbst entscheiden.' };
+  if (fz.state === 'clear') return { cls: 'good', title: 'Kein Übertreten erkannt', text: who + ': Die Fußspitze stand etwa ' + cmAbs(fz.margin) + ' cm vor der Linie (± ' + u + ' cm).' };
+  if (fz.state === 'foul') return { cls: 'bad', title: 'Übertreten wahrscheinlich', text: who + ': Die Fußspitze stand etwa ' + cmAbs(fz.margin) + ' cm jenseits der Linie (± ' + u + ' cm). Bitte die Absprungbilder prüfen.' };
+  return { cls: 'warn', title: 'Übertreten nicht sicher zu beurteilen', text: who + ': Die Fußspitze stand etwa ' + cmAbs(fz.margin) + ' cm ' + (fz.margin > 0 ? 'jenseits' : 'vor') + ' der Linie, bei einer Unsicherheit von ± ' + u + ' cm. Bitte die Absprungbilder prüfen.' };
+}
+const verdictHtml = t => (t.cls === 'good' ? ICON.ok : t.cls === 'neutral' ? ICON.info : ICON.bad) + '<div><b>' + esc(t.title) + '</b><span>' + esc(t.text) + '</span></div>';
+function renderPeer() {
+  const box = $('peerBox'), fused = $('fusedVerdict'), own = $('ownLabel'), r = S.res, F = r && r.foul, l = LK.link;
+  const old = document.getElementById('peerDistNote'); if (old) old.remove();
+  const linked = l && (l.state === 'open' || l.state === 'lost') && cfg.foul !== false && F;
+  if (!linked) { box.hidden = true; fused.hidden = true; own.hidden = true; return; }
+  const hit = peerFor(r), name = peerName(), title = $('peerTitle'), pv = $('peerVerdict'), img = $('peerImg'), note = $('peerNote');
+  own.hidden = false; own.textContent = 'Diese Kamera (dieses Gerät)'; box.hidden = false; title.textContent = 'Zweite Kamera (' + name + ')';
+  if (!hit) {
+    fused.hidden = true; img.hidden = true; note.textContent = '';
+    pv.className = 'verdict neutral'; pv.innerHTML = ICON.info + '<div><b>Wartet auf das Ergebnis</b><span>Sobald das zweite Handy den Sprung ausgewertet hat, erscheint hier sein Urteil.</span></div>'; return;
+  }
+  const p = hit.p, pf = p.foul;
+  if (pf) { const t = foulText(pf); pv.className = 'verdict ' + t.cls; pv.innerHTML = verdictHtml(t); }
+  else { pv.className = 'verdict neutral'; pv.innerHTML = ICON.info + '<div><b>Keine Übertreten-Prüfung</b><span>Das zweite Handy hat dazu nichts geliefert.</span></div>'; }
+  if (p.img) { img.src = p.img; img.hidden = false; } else { img.removeAttribute('src'); img.hidden = true; }
+  const ft = fusedText(F, pf, name); fused.className = 'verdict ' + ft.cls; fused.innerHTML = verdictHtml(ft); fused.hidden = false;
+  let nt = ''; const v = currentValue();
+  if (p.dist && v) {
+    const d = (p.dist.m - v.dist) * 100, lim = Math.hypot(p.dist.u95, v.u95) * 100 + 5;
+    nt = 'Weite der zweiten Kamera: ' + nf(p.dist.m, 2) + ' m (' + (Math.abs(d) < 0.5 ? 'gleich wie' : (d >= 0 ? '+' : '−') + nf(Math.abs(d), 0) + ' cm zu') + ' dieser Kamera). ';
+    if (Math.abs(d) > lim) { const li = document.createElement('li'); li.id = 'peerDistNote'; li.className = 'warn'; li.textContent = 'Die beiden Kameras messen die Weite unterschiedlich (' + nf(Math.abs(d), 0) + ' cm). Bitte mit dem Maßband nachprüfen.'; $('resNotes').appendChild(li); }
+  }
+  if (!hit.exact) nt += 'Zugeordnet nach der Uhrzeit der Auswertung (' + new Date(l.toLocal(p.wallEnd)).toLocaleTimeString('de-DE') + '). Bitte prüfen, dass es derselbe Sprung ist.';
+  note.textContent = nt.trim();
+}
+
+/* ----- Verbinden: Dialog */
+const LK_QR = id => '<canvas class="qr" id="' + id + '" role="img" aria-label="QR-Code" hidden></canvas>';
+const LK_URL = (u, c, sh) => '<div class="row" style="align-items:center"><input class="lkurl" id="' + u + '" readonly aria-label="Link"><button type="button" class="btn sm" id="' + c + '">Link kopieren</button><button type="button" class="btn sm" id="' + sh + '" hidden>Teilen</button></div>';
+const LK_HTML = '<h3>Zweites Handy verbinden</h3>'
+  + '<div id="lkMain"><p id="lkBusy" class="muted">Verbindung wird vorbereitet …</p><div id="lkOffer" hidden>'
+  + '<ol class="small"><li>Auf dem zweiten Handy die Kamera-App öffnen und diesen Code scannen. Oder den Link dorthin schicken und öffnen.</li><li>Das zweite Handy zeigt dann einen Antwort-Code. Mit der Kamera-App dieses Geräts scannen oder den Antwort-Link unten einfügen.</li></ol>'
+  + LK_QR('lkQr') + LK_URL('lkUrl', 'lkCopy', 'lkShare')
+  + '<hr><label for="lkAns" class="small" style="font-weight:600">Antwort vom zweiten Handy</label><textarea id="lkAns" rows="3" placeholder="Antwort-Link hier einfügen" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>'
+  + '<div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="lkPaste">Einfügen</button><button type="button" class="btn sm primary" id="lkGo">Verbinden</button></div></div></div>'
+  + '<div id="lkJoin" hidden><p id="lkBusy2" class="muted">Verbindung wird vorbereitet …</p><div id="lkAnswer" hidden>'
+  + '<ol class="small"><li>Auf dem Hauptgerät diesen Antwort-Code mit der Kamera-App scannen. Oder den Link dorthin schicken und öffnen.</li><li>Danach verbinden sich beide Handys von selbst. Dieses Fenster bleibt offen.</li></ol>'
+  + LK_QR('lkQr2') + LK_URL('lkUrl2', 'lkCopy2', 'lkShare2') + '</div></div>'
+  + '<div id="lkRecv" hidden><div id="lkRecvUrl" hidden><p class="small">Antwort-Link zum Einfügen im Fenster des Hauptgeräts:</p>' + LK_URL('lkUrl3', 'lkCopy3', 'lkShare3') + '</div></div>'
+  + '<div id="lkDone" hidden><p><b id="lkWho"></b> ist verbunden. Beide Handys tauschen jetzt ihre Ergebnisse aus.</p>'
+  + '<p class="small" style="font-weight:600;margin-bottom:4px">So steht die zweite Kamera gut</p><ul class="small" style="margin:0 0 10px;padding-left:20px;display:grid;gap:4px"><li>Quer zur Sprungrichtung, in etwa auf Höhe der Absprunglinie und der Zone, am besten auf der anderen Seite der Bahn als das erste Handy.</li><li>Fest montiert (Stativ, Klammer), nicht von Hand gehalten.</li><li>Auf jedem Handy die Zone eigens markieren und „Absprunglinie liegt links/rechts“ passend zum eigenen Bild wählen.</li><li>Auf beiden Handys die Live-Kamera starten, bevor der Springer losläuft. Beide Handys im Vordergrund lassen.</li></ul>'
+  + '<div class="row"><button type="button" class="btn sm" id="lkHang">Verbindung trennen</button></div></div>'
+  + '<p id="lkMsg" class="small lkmsg" role="status"></p>'
+  + '<div class="row" style="justify-content:flex-end;margin-top:6px"><button type="button" class="btn" id="lkClose">Schließen</button></div>';
+function openLinkDialog(view) {
+  if (view) LK.view = view;
+  const root = $('modalRoot'); root.innerHTML = '';
+  const m = document.createElement('div'), box = document.createElement('div'); m.className = 'modal';
+  box.className = 'box linkbox'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', 'Zweites Handy verbinden'); box.innerHTML = LK_HTML; m.appendChild(box); root.appendChild(m);
+  const onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); dlg.close(); } };
+  const dlg = LK.dlg = { box, close() { document.removeEventListener('keydown', onKey, true); if (m.parentNode === root) root.innerHTML = ''; if (LK.dlg === dlg) LK.dlg = null; } };
+  document.addEventListener('keydown', onKey, true); m.addEventListener('click', ev => { if (ev.target === m) dlg.close(); });
+  const q = id => box.querySelector('#' + id), shareOk = typeof navigator.share === 'function';
+  [['lkUrl', 'lkCopy', 'lkShare'], ['lkUrl2', 'lkCopy2', 'lkShare2'], ['lkUrl3', 'lkCopy3', 'lkShare3']].forEach(([u, c, sh]) => {
+    q(c).onclick = async () => { const el = q(u); try { await navigator.clipboard.writeText(el.value); toast('Link kopiert.'); } catch (e) { el.focus(); el.select(); toast('Link markiert. Jetzt kopieren.'); } };
+    q(sh).hidden = !shareOk; q(sh).onclick = () => { navigator.share({ title: 'Zonenweitsprung AI', text: 'Zweite Kamera verbinden', url: q(u).value }).catch(() => { }); };
+  });
+  q('lkPaste').onclick = async () => { try { q('lkAns').value = await navigator.clipboard.readText(); q('lkAns').dispatchEvent(new Event('input')); } catch (e) { setLkMsg('Einfügen ist hier nicht erlaubt. Das Feld lange antippen und „Einfügen“ wählen.', 'bad'); } };
+  q('lkGo').onclick = () => submitAnswer(q('lkAns').value);
+  q('lkAns').addEventListener('input', () => { if (ZW.linkParse(q('lkAns').value)) submitAnswer(q('lkAns').value); });
+  q('lkHang').onclick = () => { if (LK.link) LK.link.close(); LK.inbox = []; linkChip(); renderPeer(); dlg.close(); toast('Verbindung getrennt.'); };
+  q('lkClose').onclick = () => dlg.close();
+  renderLkDialog();
+}
+function renderLkDialog() {
+  const d = LK.dlg; if (!d) return; const q = id => d.box.querySelector('#' + id), l = LK.link, st = l ? l.state : 'idle', view = st === 'open' ? 'done' : LK.view;
+  ['Main', 'Join', 'Done', 'Recv'].forEach(n => { q('lk' + n).hidden = n.toLowerCase() !== view; });
+  const showQr = (urlId, qrId, url) => { if (q(urlId).value === url) return; q(urlId).value = url; const c = q(qrId); if (!c) return; try { ZW.qrDraw(c, url, { ecl: 'L', px: 7 }); c.hidden = false; } catch (e) { c.hidden = true; } };
+  q('lkBusy').hidden = !!LK.offerUrl; q('lkOffer').hidden = !LK.offerUrl; if (LK.offerUrl) showQr('lkUrl', 'lkQr', LK.offerUrl);
+  q('lkBusy2').hidden = !!LK.answerUrl; q('lkAnswer').hidden = !LK.answerUrl; if (LK.answerUrl) showQr('lkUrl2', 'lkQr2', LK.answerUrl);
+  q('lkRecvUrl').hidden = !(view === 'recv' && LK.answerUrl); if (LK.answerUrl) q('lkUrl3').value = LK.answerUrl;
+  q('lkWho').textContent = peerName(); const m = q('lkMsg'); m.textContent = LK.msg; m.className = 'small lkmsg ' + (LK.msgCls || '');
+}
+async function startMain() {
+  const l = newLink(); LK.role = 'main'; LK.view = 'main'; setLkMsg('', '');
+  try { const code = await l.createOffer(); if (l !== LK.link) return; LK.offerUrl = ZW.linkOfferUrl(code); listenAnswers(); setLkMsg('Warte auf die Antwort des zweiten Handys …', ''); }
+  catch (e) { setLkMsg(e.message || 'Die Verbindung konnte nicht vorbereitet werden.', 'bad'); }
+}
+async function submitAnswer(text) {
+  const l = LK.link, p = ZW.linkParse(text); if (l && (l.state === 'connecting' || l.state === 'open')) return; if (!l || l.state !== 'waiting') { setLkMsg('Es wartet gerade keine Verbindung auf eine Antwort. Bitte „Zweites Handy verbinden“ neu starten.', 'bad'); return; }
+  if (!p || p.kind !== 'answer') { setLkMsg('Das ist kein Antwort-Link. Er enthält „#za=“.', 'bad'); return; }
+  try { setLkMsg('Verbindung wird aufgebaut …', ''); await l.acceptAnswer(p.code); } catch (e) { setLkMsg(e.message || 'Die Antwort passt nicht.', 'bad'); }
+}
+/* Der Antwort-Link kann auch in einem neuen Tab desselben Browsers geöffnet werden. Dieser reicht die Antwort an den wartenden Tab weiter. */
+function listenAnswers() {
+  if (LK.bc) return; try { LK.bc = new BroadcastChannel('zw-link'); } catch (e) { return; }
+  LK.bc.onmessage = async ev => {
+    const d = ev.data; if (!d || d.k !== 'answer') return; const l = LK.link;
+    if (!l || l.state !== 'waiting' || LK.role !== 'main') return;
+    try { await l.acceptAnswer(d.code); LK.bc.postMessage({ k: 'ack', ok: true }); setLkMsg('Verbindung wird aufgebaut …', ''); } catch (e) { LK.bc.postMessage({ k: 'ack', ok: false, err: e.message }); setLkMsg(e.message, 'bad'); }
+  };
+}
+async function startJoin(code) {
+  const l = newLink(); LK.role = 'join'; openLinkDialog('join'); setLkMsg('', '');
+  try { const a = await l.acceptOffer(code); if (l !== LK.link) return; LK.answerUrl = ZW.linkAnswerUrl(a); setLkMsg('Jetzt den Antwort-Code am Hauptgerät scannen. Dort verbindet sich alles von selbst.', ''); }
+  catch (e) { setLkMsg((e && e.message) || 'Der Code ist ungültig.', 'bad'); }
+}
+function receiveAnswer(code) {
+  LK.role = 'recv'; LK.answerUrl = ZW.linkAnswerUrl(code); openLinkDialog('recv'); setLkMsg('Antwort wird an das Hauptgerät übergeben …', '');
+  let bc = null; try { bc = new BroadcastChannel('zw-link'); } catch (e) { /* */ }
+  if (!bc) { setLkMsg('Dieser Browser kann die Antwort nicht an ein anderes Fenster übergeben. Kopiere den Link und füge ihn im Fenster des Hauptgeräts ein.', 'bad'); return; }
+  let done = false; const send = () => bc.postMessage({ k: 'answer', code });
+  bc.onmessage = ev => { const d = ev.data; if (!d || d.k !== 'ack' || done) return; done = true; if (d.ok) { setLkMsg('Übergeben. Die Verbindung wird aufgebaut. Du kannst dieses Fenster schließen.', 'good'); setTimeout(() => { try { window.close(); } catch (e) { /* */ } }, 1500); } else setLkMsg((d.err || 'Die Antwort wurde nicht angenommen.') + ' Kopiere den Link und füge ihn im Fenster des Hauptgeräts ein.', 'bad'); };
+  send(); setTimeout(() => { if (!done) send(); }, 700);
+  setTimeout(() => { if (!done) setLkMsg('Auf diesem Gerät wartet keine Verbindung auf eine Antwort. Öffne diesen Link im selben Browser, in dem „Zweites Handy verbinden“ läuft. Oder kopiere den Link und füge ihn dort im Feld „Antwort“ ein.', 'bad'); }, 1900);
+}
+function handleLinkHash() {
+  const p = ZW.linkParse(location.hash); if (!p) return;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* */ }
+  if (p.kind === 'offer') startJoin(p.code); else receiveAnswer(p.code);
+}
+$('btnLink').onclick = () => { const l = LK.link; if (l && l.state === 'open') return openLinkDialog('done'); openLinkDialog('main'); startMain(); };
+$('linkChip').onclick = () => openLinkDialog(LK.link && LK.link.state === 'open' ? 'done' : LK.view);
+$('cfgStun').addEventListener('change', () => { cfg.stun = $('cfgStun').checked; persist(); });
 
 /* ------------------------------------------------------------------ Testlauf auf dem Gerät */
 $('btnSelf').onclick = async () => {
@@ -758,7 +963,8 @@ function init() {
   syncCfgUi(); updateCount(); setStage('idle');
   $('liveNote').textContent = 'Das Live-Bild braucht eine eigene Webseite mit https. In eingebetteten Ansichten (etwa in der Claude-App) ist die Kamera gesperrt. Dann nimmt „Sprung messen“ mit der Kamera-App auf und wertet danach sofort aus.';
   window.addEventListener('resize', () => { if (S.stage === 'calib' && S.calib) drawCalib(); });
-  window.__app = { S, cfg, ZW, startWithFile, makeSynthSource, DEMOS, goAnalyze, refreshCalib };
+  window.__app = { S, cfg, ZW, startWithFile, makeSynthSource, DEMOS, goAnalyze, refreshCalib, LK, peerFor, fusedText };
+  handleLinkHash();
 }
 init();
 })();

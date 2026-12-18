@@ -27,7 +27,10 @@ const CAMS = {
   obliqueBack: { pos: [-5.5, -4.5, 1.8], target: [2.5, 0, 0.2], f: 640 },
   far:        { pos: [2.5, -12.0, 1.6], target: [2.5, 0, 0.3], f: 900 },
   close:      { pos: [2.5, -5.2, 1.3], target: [2.5, 0, 0.3], f: 470 },
-  sideLow:    { pos: [2.5, -8.0, 0.9], target: [2.5, 0, 0.3], f: 620 }
+  sideLow:    { pos: [2.5, -8.0, 0.9], target: [2.5, 0, 0.3], f: 620 },
+  sideOpp:    { pos: [2.5, 8.0, 1.4], target: [2.5, 0, 0.3], f: 620 },
+  oppHigh:    { pos: [2.0, 7.0, 2.2], target: [2.5, 0, 0.2], f: 600 },
+  lineLow:    { pos: [1.0, -6.0, 0.6], target: [1.0, 0, 0.35], f: 420 }
 };
 const SANDS = { hell: [214, 190, 150], dunkel: [150, 118, 86], rot: [196, 140, 100], weiss: [236, 226, 206], nass: [122, 98, 74] };
 

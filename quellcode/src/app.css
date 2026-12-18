@@ -131,4 +131,11 @@ td.num, th.num { text-align: right; } td .fl { margin-top: 4px; }
 .pip canvas { display: block; width: 100%; height: auto; background: #000; }
 .pip-foot { padding: 6px 10px 7px; font-size: 12.5px; background: rgba(0, 0, 0, .6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 18px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+/* Zweites Handy */
+.linkchip { appearance: none; border: 0; cursor: pointer; } .linkchip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.linkbox { max-height: calc(100% - 8px); overflow: auto; } .linkbox h3 { margin: 0 0 8px; } .linkbox p { margin: 0 0 8px; } .linkbox ol { margin: 0 0 10px; padding-left: 20px; display: grid; gap: 4px; }
+.qr { display: block; width: min(100%, 250px); height: auto; margin: 6px auto 10px; border-radius: 8px; background: #fff; image-rendering: pixelated; }
+.linkbox .lkurl { flex: 1 1 140px; min-width: 0; height: 40px; border-radius: 10px; border: 1.5px solid var(--line); background: var(--surface); padding: 0 10px; font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--ink); }
+.linkbox textarea { min-height: 70px; } .linkbox hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.linkbox .lkmsg { min-height: 20px; margin-top: 10px; } .linkbox .lkmsg.bad { color: var(--bad); } .linkbox .lkmsg.good { color: var(--good); }
 [hidden] { display: none !important; }

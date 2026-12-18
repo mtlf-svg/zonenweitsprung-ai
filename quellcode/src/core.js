@@ -1,4 +1,4 @@
-/* Zonenweitsprung-Messkern: Geometrie, Sprung-Tracking, Abdruck-Erkennung, Unsicherheit.
+/* ATHREON measurement core: Geometrie, Sprung-Tracking, Abdruck-Erkennung, Unsicherheit.
    Reines JavaScript ohne Abhängigkeiten. Läuft im Browser und in Node. */
 (function (root) {
 'use strict';
@@ -417,7 +417,7 @@ function detectEvents(tr, fps, personH) {
 /* -------------------------------------------------------------- Abdruck-Suche */
 function findImprint(p) {
   const res = p.res, nx = Math.ceil((p.x1 - p.x0) / res), ny = Math.ceil((p.y1 - p.y0) / res), n = nx * ny;
-  const L = new Float32Array(n), valid = new Uint8Array(n); let occl = 0, nOut = 0;
+  const L = new Float32Array(n), valid = new Uint8Array(n); let occl = 0, nOut = 0, shadowSuppressed = 0;
   const Hi = p.Hi, w = p.w, h = p.h, dx = p.shift[0], dy = p.shift[1];
   for (let j = 0; j < ny; j++) {
     const Y = p.y0 + (j + 0.5) * res;
@@ -430,6 +430,11 @@ function findImprint(p) {
       const o = j * nx + i;
       if (p.excl && p.excl[((qy | 0) >> 1) * p.exW + ((qx | 0) >> 1)]) { occl++; continue; }
       L[o] = Math.log(bilin(p.Ya, w, h, qx, qy) + 10) - Math.log(bilin(p.Yb, w, h, px, py) + 10);
+      // Bewegte Schatten verändern sich zwischen freien Nachher-Frames;
+      // ein echter Sandabdruck bleibt im registrierten Bodenbereich dagegen stabil.
+      if (p.temporal && L[o] < -0.015 && bilin(p.temporal, w, h, qx, qy) > (p.shadowMotionThr || 14)) {
+        valid[o] = 0; shadowSuppressed++; continue;
+      }
       valid[o] = 1;
     }
   }
@@ -483,7 +488,7 @@ function findImprint(p) {
     c.snr = (sumD / c.cells) / Math.max(sigma, 1e-4);
     c.contrast = sumD / c.cells;
   }
-  return { ok: true, nx, ny, x0: p.x0, y0: p.y0, res, mask, labels: cc.labels, comps, sigma, thr, validFrac: vals.length * 4 / n, occludedCells: occl, outCells: nOut, nCells: n };
+  return { ok: true, nx, ny, x0: p.x0, y0: p.y0, res, mask, labels: cc.labels, comps, sigma, thr, validFrac: vals.length * 4 / n, occludedCells: occl, outCells: nOut, nCells: n, shadowSuppressed };
 }
 
 /* ------------------------------------------------ Eckpunkt-Verfeinerung (Unterpixel) */
@@ -973,9 +978,16 @@ class Analyzer {
     res.afterFrames = sel.length;
 
     // Medianbild (Luminanz) der Nachher-Frames + Ausschlussmaske (stehende Personen)
-    const N = w * h, Ya = new Float32Array(N), vals = new Float32Array(sel.length);
+    const N = w * h, Ya = new Float32Array(N), temporal = new Float32Array(N), vals = new Float32Array(sel.length);
     const lumas = sel.map(r => this._lumaFull(r.rgba, new Float32Array(N)));
-    for (let p = 0; p < N; p++) { for (let k = 0; k < sel.length; k++) vals[k] = lumas[k][p]; const s = Float32Array.from(vals).sort(); Ya[p] = s[sel.length >> 1]; }
+    for (let p = 0; p < N; p++) {
+      for (let k = 0; k < sel.length; k++) vals[k] = lumas[k][p];
+      const s = Float32Array.from(vals).sort();
+      Ya[p] = s[sel.length >> 1];
+      // Robuste zeitliche Streuung (Interquartilsabstand): reagiert auf wandernde
+      // Schatten, aber deutlich weniger auf einzelne verrauschte Videoframes.
+      if (sel.length >= 3) temporal[p] = s[Math.floor(0.75 * (sel.length - 1))] - s[Math.floor(0.25 * (sel.length - 1))];
+    }
     const tw = this.tw, th = this.th, excl = new Uint8Array(tw * th); let exAny = false;
     for (const r of sel) {
       const { cc, comps } = this._compInfo(r.mask);
@@ -1001,7 +1013,7 @@ class Analyzer {
     const xs = cal.worldPts.map(p => p[0]), ys = cal.worldPts.map(p => p[1]), xLine = cal.xLine || 0;
     const gx0 = xLine - 0.3, gx1 = Math.max(...xs) + 1.0, gy0 = Math.min(...ys) - 0.5, gy1 = Math.max(...ys) + 0.5;
     let rr = 0.01; while ((gx1 - gx0) / rr * (gy1 - gy0) / rr > 650000) rr *= 1.5;
-    const imp = findImprint({ Yb: this.bgY, Ya, w, h, excl, exW: tw, Hi: cal.Hi, shift, x0: gx0, x1: gx1, y0: gy0, y1: gy1, res: rr,
+    const imp = findImprint({ Yb: this.bgY, Ya, temporal, shadowMotionThr: 14, w, h, excl, exW: tw, Hi: cal.Hi, shift, x0: gx0, x1: gx1, y0: gy0, y1: gy1, res: rr,
       kSigma: o.kSigma || 5, minAbs: o.minAbs || 0.03, minAreaCm2: o.minAreaCm2 || 30 });
     res.afterRGBA = afterRGBA; res.beforeRGBA = this.bgRGBA;
     if (!imp.ok) { res.status = 'unreliable'; note('error', 'Der Sandbereich ist im Bild nicht sichtbar. Die Grube muss vollständig im Bild liegen.'); return res; }
@@ -1198,8 +1210,25 @@ function renderTopDown(cal, rgba, w, h, offset, grid) {
   return { data: out, w: nx, h: ny };
 }
 
+
+/* ------------------------------------------- Zwei Kameras: Übertreten-Urteile zusammenführen */
+// Jede Kamera liefert ein eigenes Urteil {state, margin, u95} (Meter). Gleichgewichtet nach Genauigkeit, mit Aufschlag für gemeinsame Fehlerquellen.
+function fuseFoul(list) {
+  const use = (list || []).filter(F => F && F.state !== 'unknown' && F.margin != null && F.u95 > 0);
+  if (!use.length) return { state: 'unknown', margin: null, u95: null, n: 0, conflict: false, used: [] };
+  const used = use.map(F => list.indexOf(F));
+  let sw = 0, sm = 0; for (const F of use) { const s = F.u95 / 2, w = 1 / (s * s); sw += w; sm += w * F.margin; }
+  let m = sm / sw, u = use.length > 1 ? 2 * (1 / Math.sqrt(sw)) * 1.15 : use[0].u95, conflict = false;
+  if (use.length > 1) {
+    const d = Math.max(...use.map(F => F.margin)) - Math.min(...use.map(F => F.margin)), lim = Math.hypot(...use.map(F => F.u95));
+    if (d > lim) { conflict = true; u = Math.max(u, d); }
+  }
+  const state = conflict ? 'unclear' : m - u > 0 ? 'foul' : m + u < 0 ? 'clear' : 'unclear';
+  return { state, margin: m, u95: u, n: use.length, conflict, used };
+}
+
 Object.assign(ZW, { clamp, median, mulberry32, gauss, bilin, fitHomography, applyH, inv3, mul3, makeCalibration, imgToWorld, worldToImg, localScale,
   mcUncertainty, calibrationReport, boxBlur, erode3, dilate3, labelCC, extractPatches, trackPatches, summarizeShift, detectEvents, findImprint,
-  Analyzer, formatResult, renderTopDown, cholesky, laneBaseline, refineCorner, fitSideLine, refineQuad });
+  Analyzer, formatResult, renderTopDown, cholesky, laneBaseline, refineCorner, fitSideLine, refineQuad, fuseFoul });
 if (typeof module !== 'undefined' && module.exports) module.exports = ZW;
 })(typeof window !== 'undefined' ? window : globalThis);
