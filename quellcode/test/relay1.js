@@ -11,7 +11,7 @@ const until = async (f, ms, step) => { const t = Date.now(); while (Date.now() -
   const A = new ZW.Relay({ name: 'Handy A', brokers: urls }), B = new ZW.Relay({ name: 'Handy B', brokers: urls });
   const gotA = [], gotB = [], stA = [], stB = [];
   A.onMessage(m => gotA.push(m)); B.onMessage(m => gotB.push(m)); A.onState(s => stA.push(s)); B.onState(s => stB.push(s));
-  const nA = await A.join(code); ok(nA === 2, 'A erreicht 2 Vermittler: ' + nA);
+  const nA = await A.join(code); await new Promise(r => setTimeout(r, 400)); ok(nA >= 1 && A.conns.length === 2 && Object.values(A.status).every(x => x.s === 'ok'), 'A erreicht beide Vermittler (Status ok): ' + nA + '/' + A.conns.length);
   ok(A.state === 'waiting', 'A wartet: ' + A.state);
   // A sendet schon ein Ergebnis, bevor B da ist (wird gespeichert)
   A.send({ k: 'res', id: 'r1', wallEnd: 111, name: 'A', dist: { m: 3.5, u95: 0.04, grade: 'gut' } });

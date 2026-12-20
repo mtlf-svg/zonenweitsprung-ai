@@ -60,7 +60,7 @@ class Mqtt {
       const to = setTimeout(() => fail(new Error('Zeitüberschreitung')), CONNECT_MS);
       let ws; try { ws = this.ws = new WebSocket(this.url, 'mqtt'); } catch (e) { return fail(e); }
       ws.binaryType = 'arraybuffer';
-      ws.onerror = () => fail(new Error('keine Verbindung'));
+      ws.onerror = () => fail(new Error('nicht erreichbar oder blockiert'));
       ws.onclose = () => { clearInterval(this.timer); const was = this.up; this.up = false; if (!done) fail(new Error('geschlossen')); else if (was && this.onclose) this.onclose(); };
       ws.onopen = () => {
         const w = this.o.will, cid = this.o.clientId;
@@ -111,31 +111,37 @@ class Mqtt {
 /* ---------------- Relay: gleiche Schnittstelle wie ZW.Link (onState, onMessage, send, toLocal, close, peer, state) */
 class Relay {
   constructor(opts) {
-    this.o = Object.assign({ name: ZW.deviceName ? ZW.deviceName() : 'Handy', brokers: BROKERS }, opts || {});
+    this.status = {}; this.o = Object.assign({ name: ZW.deviceName ? ZW.deviceName() : 'Handy', brokers: BROKERS }, opts || {});
     this.state = 'idle'; this.id = rid(8); this.peer = null; this.offset = 0; this.rtt = null; this.lastSeen = 0; this.code = null;
     this.on = { state: [], message: [] }; this.conns = []; this.seen = new Set(); this.others = {}; this.closed = false; this.lastRes = null; this.retry = {};
   }
   onState(f) { this.on.state.push(f); } onMessage(f) { this.on.message.push(f); }
   _set(st, info) { if (this.state === st && !info) return; this.state = st; this.on.state.forEach(f => { try { f(st, info); } catch (e) { console.error(e); } }); }
+  _st(u, st, err) { if (this.closed) return; this.status[u] = { s: st, err: err || '' }; this._set(this.state, { status: true }); }
   _topic(kind, id) { return 'zw1/' + this.room + '/' + kind + '/' + id; }
   /* Raum betreten. Ergebnis: Anzahl erreichter Vermittler. Wirft, wenn keiner erreichbar ist. */
   async join(code) {
     if (typeof WebSocket !== 'function') throw new Error('Dieser Browser unterstützt die Verbindung nicht.');
     this.close(true); this.closed = false; this.code = code; this._set('connecting');
     const r = await deriveRoom(code); this.key = r.key; this.room = r.room;
-    const results = await Promise.all(this.o.brokers.map(u => this._connectBroker(u).then(() => true, e => { this.lastErr = e; setTimeout(() => this._brokerLost(u), 0); return false; })));
-    const n = results.filter(Boolean).length;
+    this.status = {}; this.o.brokers.forEach(u => { this.status[u] = { s: 'connecting', err: '' }; });
+    // Sobald EIN Vermittler da ist, geht es weiter. Langsame oder gesperrte Vermittler dürfen den Start nicht aufhalten.
+    const n = await new Promise(res => {
+      let left = this.o.brokers.length, ok = 0;
+      this.o.brokers.forEach(u => this._connectBroker(u).then(() => { ok++; res(ok); }, e => { this.lastErr = e; this._st(u, 'fail', e && e.message); setTimeout(() => this._brokerLost(u), 0); }).then(() => { if (--left === 0 && !ok) res(0); }));
+    });
     if (!n) { this._set('failed'); throw new Error('Kein Vermittler erreichbar (' + (this.lastErr && this.lastErr.message || 'Netz') + '). Ist das Netz gesperrt?'); }
-    this._set('waiting'); this._scheduleCheck(); return n;
+    if (this.state === 'connecting') this._set(this.peer ? 'open' : 'waiting');
+    this._scheduleCheck(); return n;
   }
   async _connectBroker(url) {
     const will = { topic: this._topic('p', this.id), payload: new Uint8Array(0), retain: true };
     const c = new Mqtt(url, { clientId: 'zw' + this.id + rid(4), will });
     c.onmessage = (topic, payload, retain) => this._onMsg(url, topic, payload, retain);
-    c.onclose = () => { this.conns = this.conns.filter(x => x !== c); if (!this.closed) { this._brokerLost(url); } };
+    c.onclose = () => { this.conns = this.conns.filter(x => x !== c); if (!this.closed) { this._st(url, 'fail', 'getrennt'); this._brokerLost(url); } };
     await c.connect(); await c.subscribe('zw1/' + this.room + '/#'); c.url = url; this.conns.push(c);
     await this._announce(c);
-    this.retry[url] = 0; return c;
+    this.retry[url] = 0; this._st(url, 'ok'); return c;
   }
   async _announce(c) {
     const hello = await seal(this.key, { k: 'hello', id: this.id, name: this.o.name, t: Date.now() });
@@ -146,7 +152,7 @@ class Relay {
     if (this.closed) return;
     if (!this.conns.length && (this.state === 'open' || this.state === 'waiting')) this._set('lost');
     const n = this.retry[url] = (this.retry[url] || 0) + 1, wait = Math.min(1500 * Math.pow(1.7, n - 1), 20000);
-    setTimeout(() => { if (this.closed) return; if (this.conns.some(c => c.url === url)) return; this._connectBroker(url).then(() => { if (this.conns.length === 1 || this.state === 'lost') this._set(this.peer ? 'open' : 'waiting'); }, () => this._brokerLost(url)); }, wait);
+    setTimeout(() => { if (this.closed) return; if (this.conns.some(c => c.url === url)) return; this._connectBroker(url).then(() => { if (this.conns.length === 1 || this.state === 'lost') this._set(this.peer ? 'open' : 'waiting'); }, e => { this._st(url, 'fail', e && e.message); this._brokerLost(url); }); }, wait);
   }
   async _onMsg(url, topic, payload, retain) {
     const parts = topic.split('/'); if (parts.length !== 4 || parts[0] !== 'zw1' || parts[1] !== this.room) return;
@@ -232,6 +238,6 @@ class Relay {
   }
 }
 
-Object.assign(ZW, { Relay, Mqtt, relayNewCode: newCode, relayFormat: fmtCode, relayParse: parseCode, relayUrl: roomUrl, relayBrokers: BROKERS, relayDerive: deriveRoom });
+Object.assign(ZW, { Relay, Mqtt, relayNewCode: newCode, relayFormat: fmtCode, relayParse: parseCode, relayUrl: roomUrl, relayBrokers: BROKERS, relayLabel: u => { try { return new URL(u.replace(/^ws/, 'http')).hostname; } catch (e) { return u; } }, relayDerive: deriveRoom });
 if (typeof module !== 'undefined' && module.exports) module.exports = ZW;
 })(typeof window !== 'undefined' ? window : globalThis);

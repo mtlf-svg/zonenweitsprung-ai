@@ -33,7 +33,7 @@ function start(port, opt) {
       if (t === 1) {
         let p = 0; const pl = b[p++] << 8 | b[p++]; p += pl; const level = b[p++], flags = b[p++]; p += 2; const cl = b[p++] << 8 | b[p++]; c.id = b.slice(p, p + cl).toString(); p += cl;
         if (flags & 4) { const tl = b[p++] << 8 | b[p++], topic = b.slice(p, p + tl).toString(); p += tl; const ml = b[p++] << 8 | b[p++]; c.will = { topic, payload: b.slice(p, p + ml), retain: !!(flags & 0x20) }; }
-        log.connects++; c.sendPkt(0x20, Buffer.from([0, opt.rc || 0]));
+        log.connects++; if (opt.hang) return; c.sendPkt(0x20, Buffer.from([0, opt.rc || 0]));
       } else if (t === 8) {
         const id = b.slice(0, 2); let p = 2; const rc = [];
         while (p < b.length) { const fl = b[p++] << 8 | b[p++], f = b.slice(p, p + fl).toString(); p += fl + 1; c.subs.push(f); rc.push(0); }

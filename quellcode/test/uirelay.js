@@ -11,7 +11,7 @@ const { start } = require('./mockbroker.js');
   const A = await mk('A'), B = await mk('B'), a = A.pg, bb = B.pg;
   await a.goto(base); await a.waitForTimeout(300);
   console.log('cfg A:', await a.evaluate(() => JSON.stringify({ broker: window.__app.cfg.broker })));
-  await a.click('#btnLink'); await a.waitForFunction(() => document.getElementById('lkUrl') && document.getElementById('lkUrl').value.includes('#zr='), null, { timeout: 15000 });
+  await a.click('#btnLink'); await a.screenshot({ path: OUT + '/relay_A_pick.png' }); await a.click('#lkMain'); await a.waitForFunction(() => document.getElementById('lkUrl') && document.getElementById('lkUrl').value.includes('#zr='), null, { timeout: 15000 });
   const url = await a.inputValue('#lkUrl'), code = await a.textContent('#lkCode'); console.log('Link:', url, 'Code:', code);
   ok(/^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/.test(code), 'Code hat Form XXXX-XXXX');
   ok(await a.evaluate(() => { const c = document.getElementById('lkQr'); return !c.hidden && c.width > 150; }), 'QR sichtbar');
@@ -38,7 +38,7 @@ const { start } = require('./mockbroker.js');
   ok(await a.evaluate(() => document.getElementById('linkChip').hidden), 'A: Chip weg nach Trennen');
   await bb.waitForFunction(() => window.__app.LK.link.state === 'waiting', null, { timeout: 15000 }).then(() => ok(true, 'B merkt das Trennen (wartet wieder)'), () => ok(false, 'B merkt das Trennen nicht'));
   // Falscher Code, Beitreten per Eingabe
-  const c3 = await mk('C'); await c3.pg.goto(base); await c3.pg.click('#btnLink'); await c3.pg.waitForFunction(() => window.__app.LK.code); await c3.pg.click('#lkJoinBox summary'); await c3.pg.fill('#lkIn', 'abc'); await c3.pg.click('#lkJoin'); ok((await c3.pg.textContent('#lkMsg')).includes('8 Zeichen'), 'Falscher Code gibt Hinweis');
+  const c3 = await mk('C'); await c3.pg.goto(base); await c3.pg.click('#btnLink'); await c3.pg.click('#lkSecond'); await c3.pg.fill('#lkIn', 'abc'); await c3.pg.click('#lkJoin'); ok((await c3.pg.textContent('#lkMsg')).includes('8 Zeichen'), 'Falscher Code gibt Hinweis');
   const code2 = await bb.evaluate(() => window.__app.LK.code); await c3.pg.fill('#lkIn', code2.slice(0, 4).toLowerCase() + ' ' + code2.slice(4)); await c3.pg.click('#lkJoin'); await c3.pg.waitForFunction(() => window.__app.LK.link.state === 'open', null, { timeout: 20000 }).then(() => ok(true, 'Beitritt durch getippten Code (Kleinschrift, Leerzeichen)'), () => ok(false, 'Beitritt per Eingabe klappt nicht'));
   for (const [n, pg] of [['A', a], ['B', bb]]) console.log('overflow-x', n, await pg.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth));
   console.log('errors:', JSON.stringify(errs)); ok(!errs.length, 'keine Konsolenfehler'); console.log(fails ? 'FEHLER: ' + fails : 'ALLES OK'); await b.close(); srv.close(); br.srv.close(); process.exit(fails ? 1 : 0);
