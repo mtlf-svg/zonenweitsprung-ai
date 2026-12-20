@@ -24,19 +24,23 @@ const { start } = require('./mockbroker.js');
   ok(await bb.evaluate(() => location.hash === ''), 'B: Hash entfernt');
   console.log('Chips: A', await a.textContent('#linkChip'), '| B', await bb.textContent('#linkChip'));
   ok((await a.textContent('#lkWho')).length > 0, 'A zeigt Namen des zweiten Handys'); await a.screenshot({ path: OUT + '/relay_A_done.png' }); await a.click('#lkClose');
-  // gleicher Sprung, zwei Kameras
-  const seed = 4321, tx = 0.16; for (const [pg, cam] of [[a, 'side'], [bb, 'far']]) await pg.evaluate(([seed, cam, tx]) => { const c = window.__app.DEMOS[0].cfg; c.seed = seed; c.camName = cam; c.takeoffX = tx; }, [seed, cam, tx]);
+  // dritte Kamera tritt per Code bei
+  const C = await mk('C'), cp = C.pg; await cp.goto(base); await cp.click('#btnLink'); await cp.click('#lkSecond'); await cp.fill('#lkIn', code); await cp.click('#lkJoin');
+  await cp.waitForFunction(() => window.__app.LK.link.state === 'open' && window.__app.LK.link.peerList.length === 2, null, { timeout: 25000 }).then(() => ok(true, 'dritte Kamera verbunden, sieht beide anderen'), () => ok(false, 'dritte Kamera findet nicht beide'));
+  await a.waitForFunction(() => window.__app.LK.link.peerList.length === 2, null, { timeout: 15000 }).then(() => ok(true, 'A sieht zwei andere Handys'), () => ok(false, 'A sieht nur ' + 0));
+  // gleicher Sprung, drei Kameras
+  const seed = 4321, tx = 0.16; for (const [pg, cam] of [[a, 'side'], [bb, 'far'], [cp, 'sideHigh']]) await pg.evaluate(([seed, cam, tx]) => { const c = window.__app.DEMOS[0].cfg; c.seed = seed; c.camName = cam; c.takeoffX = tx; }, [seed, cam, tx]);
   const run = async pg => { await pg.click('#btnDemo'); await pg.waitForSelector('#calPanel:not([hidden])', { timeout: 200000 }); await pg.waitForTimeout(300); await pg.click('#btnGo'); await pg.waitForSelector('#resCard:not([hidden])', { timeout: 500000 }); };
-  await Promise.all([run(a), run(bb)]);
-  await a.waitForFunction(() => !document.getElementById('fusedVerdict').hidden, null, { timeout: 30000 }); await bb.waitForFunction(() => !document.getElementById('fusedVerdict').hidden, null, { timeout: 30000 });
-  for (const [n, pg] of [['A', a], ['B', bb]]) { const t = await pg.evaluate(() => { const tx = id => document.getElementById(id).innerText.replace(/\s+/g, ' ').trim(); return { own: tx('foulVerdict'), fused: tx('fusedVerdict'), peer: tx('peerVerdict'), img: !document.getElementById('peerImg').hidden && document.getElementById('peerImg').naturalWidth, note: tx('peerNote') }; }); console.log(n, JSON.stringify(t)); ok(t.fused.length > 10 && t.img > 100, n + ': gemeinsames Urteil und Bild des anderen Handys'); }
+  await Promise.all([run(a), run(bb), run(cp)]);
+  for (const pg of [a, bb, cp]) await pg.waitForFunction(() => !document.getElementById('fusedVerdict').hidden && !!document.getElementById('peerVerdict2') && /Alle drei/.test(document.getElementById('fusedVerdict').innerText || '') || (window.__app.S.fuse && window.__app.S.fuse.n === 3), null, { timeout: 40000 }).catch(() => { });
+  for (const [n, pg] of [['A', a], ['B', bb], ['C', cp]]) { const t = await pg.evaluate(() => { const tx = id => document.getElementById(id).innerText.replace(/\s+/g, ' ').trim(); return { own: tx('foulVerdict'), fused: tx('fusedVerdict'), peer: tx('peerVerdict'), img: !document.getElementById('peerImg').hidden && document.getElementById('peerImg').naturalWidth, note: tx('peerNote'), dist: tx('resDist'), u: tx('resU'), fuse: window.__app.S.fuse && { n: window.__app.S.fuse.n, m: window.__app.S.fuse.m, u95: window.__app.S.fuse.u95, dropped: window.__app.S.fuse.dropped }, peers: document.querySelectorAll('#peerBox .verdict').length }; }); console.log(n, JSON.stringify(t)); ok(t.peers === 2 && t.fuse && t.fuse.n === 3, n + ': zwei andere Kameras angezeigt und Weite aus 3 Kameras zusammengeführt (' + (t.fuse ? (t.fuse.m).toFixed(3) + ' m ± ' + (t.fuse.u95 * 100).toFixed(1) + ' cm, dropped ' + t.fuse.dropped.length : 'keine') + ')');  ok(t.fused.length > 10 && t.img > 100, n + ': gemeinsames Urteil und Bild des anderen Handys'); }
   await a.evaluate(() => document.getElementById('foulBox').scrollIntoView({ block: 'start' })); await a.waitForTimeout(300); await a.screenshot({ path: OUT + '/relay_A_result.png' });
   // Neuladen von B: Raum wird wieder betreten, A bekommt kein neues Handy dazu
   await bb.reload(); await bb.waitForFunction(() => window.__app.LK.link && window.__app.LK.link.state === 'open', null, { timeout: 25000 }); ok(true, 'B nach Neuladen wieder verbunden (gespeicherter Raum)');
   // Trennen
   await a.click('#linkChip'); await a.click('#lkHang'); await a.waitForTimeout(600);
   ok(await a.evaluate(() => document.getElementById('linkChip').hidden), 'A: Chip weg nach Trennen');
-  await bb.waitForFunction(() => window.__app.LK.link.state === 'waiting', null, { timeout: 15000 }).then(() => ok(true, 'B merkt das Trennen (wartet wieder)'), () => ok(false, 'B merkt das Trennen nicht'));
+  await bb.waitForFunction(() => window.__app.LK.link.peerList.length === 1, null, { timeout: 15000 }).then(() => ok(true, 'B merkt das Trennen von A (bleibt mit C verbunden)'), () => ok(false, 'B merkt das Trennen nicht'));
   // Falscher Code, Beitreten per Eingabe
   const c3 = await mk('C'); await c3.pg.goto(base); await c3.pg.click('#btnLink'); await c3.pg.click('#lkSecond'); await c3.pg.fill('#lkIn', 'abc'); await c3.pg.click('#lkJoin'); ok((await c3.pg.textContent('#lkMsg')).includes('8 Zeichen'), 'Falscher Code gibt Hinweis');
   const code2 = await bb.evaluate(() => window.__app.LK.code); await c3.pg.fill('#lkIn', code2.slice(0, 4).toLowerCase() + ' ' + code2.slice(4)); await c3.pg.click('#lkJoin'); await c3.pg.waitForFunction(() => window.__app.LK.link.state === 'open', null, { timeout: 20000 }).then(() => ok(true, 'Beitritt durch getippten Code (Kleinschrift, Leerzeichen)'), () => ok(false, 'Beitritt per Eingabe klappt nicht'));

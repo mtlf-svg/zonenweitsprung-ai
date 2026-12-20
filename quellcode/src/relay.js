@@ -8,7 +8,7 @@
 const ZW = root.ZW = root.ZW || {};
 const BROKERS = ['wss://mqtt.eclipseprojects.io:443/mqtt', 'wss://broker.emqx.io:8084/mqtt', 'wss://test.mosquitto.org:8081'];
 const ALPHA = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; // ohne 0 O 1 I L
-const CODE_LEN = 8, PBKDF2_ITER = 120000, KEEPALIVE = 25, CONNECT_MS = 8000, PRESENCE_MS = 1500;
+const MAXPEERS = 2, CODE_LEN = 8, PBKDF2_ITER = 120000, KEEPALIVE = 25, CONNECT_MS = 8000, PRESENCE_MS = 1500;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const rnd = n => { const a = new Uint8Array(n); (root.crypto || {}).getRandomValues(a); return a; };
 const hex = u8 => Array.from(u8, b => b.toString(16).padStart(2, '0')).join('');
@@ -112,9 +112,14 @@ class Mqtt {
 class Relay {
   constructor(opts) {
     this.status = {}; this.o = Object.assign({ name: ZW.deviceName ? ZW.deviceName() : 'Handy', brokers: BROKERS }, opts || {});
-    this.state = 'idle'; this.id = rid(8); this.peer = null; this.offset = 0; this.rtt = null; this.lastSeen = 0; this.code = null;
+    this.state = 'idle'; this.id = rid(8); this.peers = {}; this.lastSeen = 0; this.code = null;
     this.on = { state: [], message: [] }; this.conns = []; this.seen = new Set(); this.others = {}; this.closed = false; this.lastRes = null; this.retry = {};
   }
+  /* Bis zu MAXPEERS weitere Handys im Raum. peer/offset/rtt gelten für das zuerst verbundene (alte Schreibweise). */
+  get peer() { const k = Object.keys(this.peers)[0]; return k ? this.peers[k] : null; }
+  get offset() { const p = this.peer; return p ? p.offset : 0; }
+  get rtt() { const p = this.peer; return p ? p.rtt : null; }
+  get peerList() { return Object.values(this.peers); }
   onState(f) { this.on.state.push(f); } onMessage(f) { this.on.message.push(f); }
   _set(st, info) { if (this.state === st && !info) return; this.state = st; this.on.state.forEach(f => { try { f(st, info); } catch (e) { console.error(e); } }); }
   _st(u, st, err) { if (this.closed) return; this.status[u] = { s: st, err: err || '' }; this._set(this.state, { status: true }); }
@@ -168,18 +173,18 @@ class Relay {
     let m; try { m = await unseal(this.key, payload); } catch (e) { return; } // falscher Raum-Code oder fremde Nachricht: ignorieren
     const dedupe = hex(payload.slice(0, 12)); if (this.seen.has(dedupe)) { if (kind === 'p' && m.id && this.others[m.id]) this.others[m.id].via.add(url); return; }
     this.seen.add(dedupe); if (this.seen.size > 400) this.seen = new Set(Array.from(this.seen).slice(-200));
-    this.lastSeen = Date.now(); if (this.peer && (m.from === this.peer.id || m.id === this.peer.id || from === this.peer.id)) this.peerSeen = Date.now();
+    this.lastSeen = Date.now(); const sp = this.peers[from] || this.peers[m.from] || this.peers[m.id]; if (sp) sp.seen = Date.now();
     if (kind === 'p') {
       if (!m.id || m.id === this.id) return; const first = !this.others[m.id];
       const o = this.others[m.id] = this.others[m.id] || { id: m.id, name: m.name || 'Handy', via: new Set(), alive: false }; o.via.add(url); o.name = m.name || o.name;
       if (first) this._probe(o);
       return;
     }
-    if (kind === 'r') { if (m.k === 'res' && this.peer && this.peer.id === from) this._deliver(m); else if (m.k === 'res') (this.pendingRes = this.pendingRes || {})[from] = m; return; }
+    if (kind === 'r') { if (m.k === 'res' && this.peers[from]) this._deliver(m); else if (m.k === 'res') (this.pendingRes = this.pendingRes || {})[from] = m; return; }
     // kind m: direkte Nachricht an dieses Gerät
-    if (m.k === 'ping') return this._to(m.from, { k: 'pong', t0: m.t0, t1: Date.now(), from: this.id, name: this.o.name, busy: !!(this.peer && this.peer.id !== m.from) });
+    if (m.k === 'ping') return this._to(m.from, { k: 'pong', t0: m.t0, t1: Date.now(), from: this.id, name: this.o.name, busy: !this.peers[m.from] && Object.keys(this.peers).length >= MAXPEERS });
     if (m.k === 'pong') return this._pong(m);
-    if (m.k === 'bye') { if (this.peer && this.peer.id === m.from) this._peerGone(m.from); return; }
+    if (m.k === 'bye') { if (this.peers[m.from]) this._peerGone(m.from); return; }
     this._deliver(m);
   }
   _deliver(m) { this.on.message.forEach(f => { try { f(m); } catch (e) { console.error(e); } }); }
@@ -187,24 +192,27 @@ class Relay {
     if (!this.key) return; const p = await seal(this.key, obj), t = this._topic('m', id);
     for (const c of this.conns) c.publish(t, p, false);
   }
-  _probe(o) { let n = 0; const go = () => { if (this.closed || !this.others[o.id] || (this.peer && this.peer.id === o.id)) return; if (n++ < 6) { this._to(o.id, { k: 'ping', t0: Date.now(), from: this.id }); setTimeout(go, n < 3 ? 400 : 2500); } }; go(); }
+  _probe(o) { let n = 0; const go = () => { if (this.closed || !this.others[o.id] || this.peers[o.id]) return; if (n++ < 6) { this._to(o.id, { k: 'ping', t0: Date.now(), from: this.id }); setTimeout(go, n < 3 ? 400 : 2500); } }; go(); }
   _pong(m) {
     const now = Date.now(), rtt = now - m.t0, o = this.others[m.from];
     if (m.busy) { if (!this.peer) this._set(this.state, { busy: true }); return; }
     if (!o) return;
-    if (!this.peer) { // erstes antwortendes Gerät ist das zweite Handy
-      this.peer = { id: m.from, name: m.name || o.name }; this.rtt = null; this.peerSeen = Date.now(); this._set('open', { hello: true });
+    let p = this.peers[m.from];
+    if (!p) { // neues Gerät im Raum (höchstens MAXPEERS)
+      if (Object.keys(this.peers).length >= MAXPEERS) return;
+      p = this.peers[m.from] = { id: m.from, name: m.name || o.name, seen: now, rtt: null, offset: 0 };
+      const first = Object.keys(this.peers).length === 1; this._set('open', { hello: true, id: m.from, first });
       const pend = this.pendingRes && this.pendingRes[m.from]; if (pend) { delete this.pendingRes[m.from]; this._deliver(pend); }
     }
-    if (this.peer.id === m.from && rtt >= 0 && rtt < 5000 && (this.rtt == null || rtt <= this.rtt + 60)) { this.rtt = rtt; this.offset = m.t1 - (m.t0 + rtt / 2); this._set(this.state, { ping: true }); }
+    if (rtt >= 0 && rtt < 5000 && (p.rtt == null || rtt <= p.rtt + 60)) { p.rtt = rtt; p.offset = m.t1 - (m.t0 + rtt / 2); this._set(this.state, { ping: true }); }
   }
-  _peerGone(id) { if (this.peer && this.peer.id === id) { this.peer = null; this.rtt = null; this.offset = 0; this._set(this.conns.length ? 'waiting' : 'lost', { gone: true }); } }
+  _peerGone(id) { if (this.peers[id]) { delete this.peers[id]; this._set(this.peer ? 'open' : this.conns.length ? 'waiting' : 'lost', { gone: true, id }); } }
   _scheduleCheck() { /* Sitzt noch ein veralteter Eintrag? Gelegentlich neu anpingen. */
     clearInterval(this.chk);
     this.chk = setInterval(() => {
       if (this.closed) return clearInterval(this.chk);
-      for (const id in this.others) if (!this.peer || this.peer.id !== id) this._probe(this.others[id]);
-      if (this.peer) { this._to(this.peer.id, { k: 'ping', t0: Date.now(), from: this.id }); if (Date.now() - (this.peerSeen || 0) > 80000) { delete this.others[this.peer.id]; this._peerGone(this.peer.id); } }
+      for (const id in this.others) if (!this.peers[id]) this._probe(this.others[id]);
+      for (const p of this.peerList) { this._to(p.id, { k: 'ping', t0: Date.now(), from: this.id }); if (Date.now() - (p.seen || 0) > 80000) { delete this.others[p.id]; this._peerGone(p.id); } }
     }, 25000);
   }
   /* Ergebnis senden: wird beim Vermittler aufbewahrt (letztes Ergebnis), alles andere geht direkt an das zweite Handy. */
@@ -212,7 +220,7 @@ class Relay {
     if (!this.key || !this.conns.length) return false;
     seal(this.key, Object.assign({ from: this.id }, obj)).then(p => {
       if (obj.k === 'res') { this.lastRes = p; for (const c of this.conns) c.publish(this._topic('r', this.id), p, true); }
-      else if (this.peer) for (const c of this.conns) c.publish(this._topic('m', this.peer.id), p, false);
+      else for (const q of this.peerList) for (const c of this.conns) c.publish(this._topic('m', q.id), p, false);
     });
     return true;
   }
@@ -221,19 +229,19 @@ class Relay {
     if (this.closed || !this.key) return;
     this.conns = this.conns.filter(c => c.ws && c.ws.readyState === 1);
     for (const u of this.o.brokers) if (!this.conns.some(c => c.url === u)) { this.retry[u] = 0; this._connectBroker(u).then(() => { if (this.state === 'lost') this._set(this.peer ? 'open' : 'waiting'); }, () => this._brokerLost(u)); }
-    for (const id in this.others) if (!this.peer || this.peer.id !== id) this._probe(this.others[id]);
-    if (this.peer) this._to(this.peer.id, { k: 'ping', t0: Date.now(), from: this.id });
+    for (const id in this.others) if (!this.peers[id]) this._probe(this.others[id]);
+    for (const p of this.peerList) this._to(p.id, { k: 'ping', t0: Date.now(), from: this.id });
   }
-  toLocal(peerMs) { return peerMs - this.offset; }
+  toLocal(peerMs, id) { const p = (id && this.peers[id]) || this.peer; return peerMs - (p ? p.offset : 0); }
   close(silent) {
-    clearInterval(this.chk); const had = this.conns.slice(); this.closed = true;
+    clearInterval(this.chk); const had = this.conns.slice(), peers = this.peerList; this.closed = true;
     if (this.key && had.length) { // Eintrag aufräumen, damit nichts liegen bleibt
       const empty = new Uint8Array(0);
-      seal(this.key, { k: 'bye', from: this.id }).then(b => { for (const c of had) { try { if (this.peer) c.publish(this._topic('m', this.peer.id), b, false); } catch (e) { /* */ } } });
+      seal(this.key, { k: 'bye', from: this.id }).then(b => { for (const c of had) { try { for (const q of peers) c.publish(this._topic('m', q.id), b, false); } catch (e) { /* */ } } });
       for (const c of had) { try { c.publish(this._topic('p', this.id), empty, true); c.publish(this._topic('r', this.id), empty, true); } catch (e) { /* */ } }
       setTimeout(() => had.forEach(c => c.close()), 250);
     }
-    this.conns = []; this.others = {}; this.peer = null; this.rtt = null; this.offset = 0; this.lastRes = null; this.pendingRes = {};
+    this.conns = []; this.others = {}; this.peers = {}; this.lastRes = null; this.pendingRes = {};
     if (!silent) this._set('closed');
   }
 }

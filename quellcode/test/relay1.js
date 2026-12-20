@@ -31,11 +31,13 @@ const until = async (f, ms, step) => { const t = Date.now(); while (Date.now() -
   const C = new ZW.Relay({ name: 'Fremd', brokers: urls }); await C.join(ZW.relayNewCode()); await wait(500);
   ok(C.state === 'waiting' && !C.peer, 'fremder Code: kein Partner');
   C.close();
-  // dritte Partei im selben Raum
-  const D = new ZW.Relay({ name: 'Dritter', brokers: urls }); const stD = []; D.onState((s, i) => stD.push(s + (i && i.busy ? ':busy' : ''))); await D.join(code); await wait(1500);
-  ok(!D.peer && stD.includes('waiting:busy') || stD.some(s => /busy/.test(s)), 'dritte Partei wird abgewiesen (belegt): ' + stD.join(','));
+  // dritte Partei im selben Raum: wird aufgenommen (bis zu 3 Handys), die vierte wird abgewiesen
+  const D = new ZW.Relay({ name: 'Dritter', brokers: urls }); await D.join(code); await wait(1800);
+  ok(D.peerList.length === 2 && A.peerList.length === 2 && B.peerList.length === 2, 'drei Handys sehen sich: A' + A.peerList.length + ' B' + B.peerList.length + ' D' + D.peerList.length);
+  const V4 = new ZW.Relay({ name: 'Vierter', brokers: urls }); const stV = []; V4.onState((s, i) => stV.push(s + (i && i.busy ? ':busy' : ''))); await V4.join(code); await wait(1800);
+  ok(V4.peerList.length === 0 && stV.some(s => /busy/.test(s)) && A.peerList.length === 2, 'vierte Partei wird abgewiesen (belegt): ' + stV.join(','));
+  V4.close(); D.close(); await wait(800); ok(A.peerList.length === 1, 'A bleibt nach dem Gehen von D bei B: ' + A.peerList.length);
   ok(A.peer && A.peer.name === 'Handy B', 'A bleibt bei B');
-  D.close();
   // Vermittler 1 fällt aus: Verbindung bleibt über Vermittler 2
   b1.killAll(); await wait(300); b1.srv.close();
   A.send({ k: 'res', id: 'r3', wallEnd: 333, dist: { m: 3.7 } });

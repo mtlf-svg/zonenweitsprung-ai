@@ -10,7 +10,7 @@ const r = an.finish();
 console.log('truth first', sc.truth.firstX.toFixed(3), 'measured', r.distanceM && r.distanceM.toFixed(3), 'status', r.status);
 console.log('foot est', JSON.stringify(r.footEstimate && { Xlo: +r.footEstimate.Xlo.toFixed(2), Xhi: +r.footEstimate.Xhi.toFixed(2), Y: +r.footEstimate.Y.toFixed(2) }));
 console.log('events', JSON.stringify(r.events), 'ev', r.evRaw && r.evRaw.evidence);
-console.log('contacts', JSON.stringify((r.contacts || []).map(c => ({ minX: +c.minX.toFixed(2), maxX: +c.maxX.toFixed(2), cy: +c.cy.toFixed(2), area: Math.round(c.areaCm2), snr: +c.snr.toFixed(1) }))));
+console.log('contacts', JSON.stringify((r.contacts || []).map(c => ({ minX: +c.minX.toFixed(2), maxX: +c.maxX.toFixed(2), cy: +c.cy.toFixed(2), area: Math.round(c.areaCm2), snr: +c.snr.toFixed(1), texR: c.texR == null ? null : +c.texR.toFixed(2), texN: c.texN, sh: c.shadowLike ? 1 : 0 }))));
 console.log('chosen', JSON.stringify(r.chosen), 'notes', r.notes.map(n => n.text.slice(0, 90)));
 console.log('foul', JSON.stringify(r.foul && { s: r.foul.state, m: r.foul.margin, u: r.foul.u95, why: r.foul.why }));
 console.log('truth toe', sc.truth.toeX.toFixed(3), 'imprints foot', sc.plan.feet.map(f => (f.xh - 0.045).toFixed(2)));

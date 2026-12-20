@@ -91,12 +91,7 @@
             <div class="verdict" id="foulVerdict" style="margin-top:8px"></div>
             <canvas class="foulcv" id="foulCv" width="640" height="360" hidden></canvas>
             <p class="small muted" id="foulHint" style="margin:6px 0 0"></p>
-            <div id="peerBox" hidden>
-              <p class="small" id="peerTitle" style="margin:16px 0 0;font-weight:600"></p>
-              <div class="verdict" id="peerVerdict" style="margin-top:8px"></div>
-              <img class="foulcv" id="peerImg" alt="Absprungbild der zweiten Kamera" hidden>
-              <p class="small muted" id="peerNote" style="margin:6px 0 0"></p>
-            </div>
+            <div id="peerBox" hidden></div>
             <div class="row" style="margin-top:8px;align-items:center"><span class="small" style="font-weight:600">Entscheidung:</span><div class="seg"><button type="button" id="foulOk" aria-pressed="false">Gültig</button><button type="button" id="foulBad" aria-pressed="false">Übertreten</button></div></div>
           </div>
           <ul class="notes" id="resNotes"></ul>
@@ -106,7 +101,7 @@
           <div class="seg" style="margin-bottom:8px"><button type="button" id="vwTop" aria-pressed="true">Draufsicht</button><button type="button" id="vwOrig" aria-pressed="false">Originalbild</button></div>
           <div class="stage" id="stage2" style="aspect-ratio:auto"><canvas id="cv2"></canvas></div>
           <p class="small muted" id="cv2Hint" style="margin:8px 0 0"></p>
-          <div class="row" style="margin-top:10px"><button class="btn sm" id="btnFix" type="button">Landepunkt korrigieren</button><button class="btn sm" id="btnMode" type="button">Wertung wechseln</button><button class="btn sm" id="btnFlip" type="button" hidden>Absprunglinie tauschen und neu auswerten</button></div>
+          <div class="row" style="margin-top:10px"><button class="btn sm" id="btnFix" type="button">Landepunkt korrigieren</button><button class="btn sm" id="btnFuse" type="button" hidden>Gemeinsame Weite zeigen</button><button class="btn sm" id="btnMode" type="button">Wertung wechseln</button><button class="btn sm" id="btnFlip" type="button" hidden>Absprunglinie tauschen und neu auswerten</button></div>
           <h3>Vergleich mit Maßband</h3>
           <div class="row" style="align-items:flex-end">
             <div class="field" style="width:150px"><label for="inRef">Maßband-Wert (m)</label><input id="inRef" type="text" inputmode="decimal" autocomplete="off" placeholder="3,55"></div>

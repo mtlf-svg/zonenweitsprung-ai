@@ -442,6 +442,10 @@ const GRADE = {
   unsicher: { cls: 'bad', t: 'Unsicher, bitte nachmessen', d: 'Die App kann den Landepunkt nicht sicher bestimmen. Der Wert ist gerundet und nur ein Anhaltspunkt.' }
 };
 function currentValue() {
+  const v = ownValue(); if (!v || v.manual || !S.fuse) return v;
+  return Object.assign({}, v, { dist: S.fuse.m, u95: S.fuse.u95, grade: S.fuse.grade, fused: S.fuse });
+}
+function ownValue() {
   const r = S.res; if (!r || !r.ok) return null;
   if (S.manual) return { dist: S.manual.X, u95: S.manual.u95, grade: S.manual.grade, Y: S.manual.Y, X: S.manual.X, manual: true };
   const mode = S.modeShown || r.mode, dist = mode === 'nearest' ? r.nearestM : r.firstM;
@@ -449,7 +453,7 @@ function currentValue() {
   return { dist, u95: r.uncertainty.u95, grade: r.grade, X: Xl, Y: Yl, manual: false, mode };
 }
 function showResult(res) {
-  S.modeShown = res.mode || cfg.mode; S.manual = null; S.foulManual = null; S.view = 'top'; S.fix = false; setStage('result'); setSeg(['vwTop', 'vwOrig'], 'vwTop');
+  S.modeShown = res.mode || cfg.mode; S.manual = null; S.foulManual = null; S.fuseOff = false; S.view = 'top'; S.fix = false; setStage('result'); setSeg(['vwTop', 'vwOrig'], 'vwTop');
   $('resCard').hidden = false; $('resSim').hidden = S.src.kind !== 'synth'; renderResult();
   $('flowCard').hidden = true; // Bühne ausblenden, Ergebnis steht im Mittelpunkt
   $('steps').parentElement.hidden = true;
@@ -457,11 +461,11 @@ function showResult(res) {
   linkShare();
 }
 function renderResult() {
-  const r = S.res, v = currentValue(); $('flowCard').hidden = true;
+  updateFuse(); const r = S.res, v = currentValue(); $('flowCard').hidden = true;
   const ver = $('resVerdict'), dist = $('resDist'), u = $('resU'), notes = $('resNotes');
   notes.innerHTML = ''; $('btnFlip').hidden = !r.dirMismatch || (S.src && S.src.kind === 'live');
   const addNote = (lvl, text) => { const li = document.createElement('li'); li.className = lvl; li.innerHTML = (lvl === 'info' ? ICON.info : ICON.warn) + '<span>' + esc(text) + '</span>'; notes.appendChild(li); };
-  r.notes.forEach(n => addNote(n.level, n.text));
+  r.notes.forEach(n => addNote(n.level, n.text)); S.fuseList = S.fuseAll ? S.fuseAll.list : null; fuseNotes(addNote);
   renderFoul();
   if (!r.ok && !r.afterRGBA) {
     dist.innerHTML = '<span style="font-size:.42em">Keine Messung</span>'; u.textContent = ''; ver.className = 'verdict bad'; ver.innerHTML = ICON.bad + '<div><b>Die Aufnahme konnte nicht ausgewertet werden</b><span>Bitte die Hinweise unten beachten und den Sprung erneut aufnehmen.</span></div>';
@@ -473,9 +477,10 @@ function renderResult() {
     $('btnMode').hidden = true; drawRuler(null); drawResultView(); fillKv(); return;
   }
   const g = v.manual && v.grade ? v.grade : v.grade, G = GRADE[g] || GRADE.unsicher, f = ZW.formatResult(v.dist, v.u95, g);
-  dist.innerHTML = (f.approx ? '<small>ca.</small>' : '') + '<span>' + nf(f.cm / 100, 2) + '</span><small>m</small>'; u.textContent = f.uText + ' (95 %)' + (v.manual ? ', Landepunkt von Hand gesetzt' : '');
+  dist.innerHTML = (f.approx ? '<small>ca.</small>' : '') + '<span>' + nf(f.cm / 100, 2) + '</span><small>m</small>'; u.textContent = f.uText + ' (95 %)' + (v.manual ? ', Landepunkt von Hand gesetzt' : '') + (v.fused ? ', gemeinsam aus ' + v.fused.n + ' Kameras' : '');
   ver.className = 'verdict ' + G.cls; ver.innerHTML = (g === 'gut' ? ICON.ok : ICON.bad) + '<div><b>' + G.t + '</b><span>' + esc(G.d) + '</span></div>';
   const both = r.firstM !== undefined && Math.abs(r.firstM - r.nearestM) > 0.04;
+  $('btnFuse').hidden = !S.fuseAll || S.fuseAll.n < 2 || v.manual; $('btnFuse').textContent = S.fuse ? 'Nur diese Kamera zeigen' : 'Gemeinsame Weite zeigen';
   $('btnMode').hidden = !both || v.manual; if (both) $('btnMode').textContent = (S.modeShown === 'nearest' ? 'Erster Bodenkontakt zeigen (' + fmtM(r.firstM) + ')' : 'Nächster Abdruck zeigen (' + fmtM(r.nearestM) + ')');
   drawRuler(v); drawResultView(); fillKv(); updateRefOut();
 }
@@ -606,6 +611,7 @@ function drawOriginal(r, v) {
 }
 $('vwTop').onclick = () => { S.view = 'top'; setSeg(['vwTop', 'vwOrig'], 'vwTop'); drawResultView(); };
 $('vwOrig').onclick = () => { S.view = 'orig'; S.fix = false; setSeg(['vwTop', 'vwOrig'], 'vwOrig'); drawResultView(); };
+$('btnFuse').onclick = () => { S.fuseOff = !S.fuseOff; renderResult(); };
 $('btnMode').onclick = () => { S.modeShown = S.modeShown === 'nearest' ? 'first' : 'nearest'; S.manual = null; renderResult(); };
 $('btnFix').onclick = () => { if (S.view !== 'top') { S.view = 'top'; setSeg(['vwTop', 'vwOrig'], 'vwTop'); } S.fix = !S.fix; $('btnFix').textContent = S.fix ? 'Korrigieren beenden' : 'Landepunkt korrigieren'; drawResultView(); };
 cv2.addEventListener('pointerdown', e => {
@@ -761,6 +767,8 @@ $('btnLive').onclick = () => startLive();
 const LK = { link: null, inbox: [], dlg: null, view: 'pick', role: 'main', code: '', msg: '', msgCls: '', wasOpen: false };
 const ROOM_KEY = 'zw-room', ROOM_TTL = 12 * 3600e3;
 const peerName = () => (LK.link && LK.link.peer && LK.link.peer.name) || 'Zweites Handy';
+const peerCount = () => (LK.link ? LK.link.peerList.length : 0);
+const peerNames = () => (LK.link && LK.link.peerList.length ? LK.link.peerList.map(p => p.name || 'Handy').join(' und ') : 'Zweites Handy');
 function setLkMsg(t, c) { LK.msg = t || ''; LK.msgCls = c || ''; renderLkDialog(); }
 function roomSave(code, role) { try { localStorage.setItem(ROOM_KEY, JSON.stringify({ code, role, t: Date.now() })); } catch (e) { /* ohne Speicher */ } }
 function roomForget() { try { localStorage.removeItem(ROOM_KEY); } catch (e) { /* */ } }
@@ -781,6 +789,7 @@ async function joinRoom(code, role) {
 function onLinkState(st, info) {
   if (info && info.status) { renderLkDialog(); return; }
   if (info && info.busy && !LK.wasOpen) { LK.msg = 'In diesem Raum sind schon zwei Handys. Bitte am Hauptgerät einen neuen Code erstellen.'; LK.msgCls = 'bad'; }
+  if (st === 'open' && info && info.hello && info.first === false) { LK.addView = false; toast('Weitere Kamera verbunden.'); if (S.res) linkShare(); }
   if (st === 'open' && !LK.wasOpen) {
     LK.wasOpen = true; LK.msg = ''; LK.msgCls = ''; toast('Zweite Kamera verbunden.');
     if (LK.role !== 'main' && LK.dlg) LK.dlg.close();
@@ -789,17 +798,17 @@ function onLinkState(st, info) {
   else if (st === 'waiting' && info && info.gone) { LK.wasOpen = false; toast('Das zweite Handy hat die Verbindung verlassen.', 5000); }
   linkChip(); renderLkDialog(); if (S.stage === 'result') renderPeer();
 }
-const CHIP = { open: ['good', () => peerName() + ' verbunden'], waiting: ['', () => 'Wartet auf zweites Handy'], connecting: ['', () => 'Verbinde …'], lost: ['warn', () => 'Verbindung unterbrochen'], failed: ['bad', () => 'Kein Vermittler erreichbar'] };
+const CHIP = { open: ['good', () => (peerCount() > 1 ? peerCount() + ' Handys verbunden' : peerName() + ' verbunden')], waiting: ['', () => 'Wartet auf zweites Handy'], connecting: ['', () => 'Verbinde …'], lost: ['warn', () => 'Verbindung unterbrochen'], failed: ['bad', () => 'Kein Vermittler erreichbar'] };
 function linkChip() {
   const c = $('linkChip'), l = LK.link, st = l ? l.state : 'idle', b = $('btnLink'), ci = CHIP[st];
-  c.hidden = !ci; b.textContent = st === 'open' ? 'Zweite Kamera: ' + peerName() + ' verbunden' : 'Zweites Handy verbinden';
+  c.hidden = !ci; b.textContent = st === 'open' ? (peerCount() > 1 ? 'Weitere Kameras: ' + peerCount() + ' verbunden' : 'Zweite Kamera: ' + peerName() + ' verbunden') : 'Zweites Handy verbinden';
   if (!ci) return;
   c.className = ('chip linkchip ' + ci[0]).trim(); c.textContent = ci[1]();
 }
 /* Daten vom anderen Handy sind nicht vertrauenswürdig: nur erwartete Felder und Typen übernehmen */
 function cleanPeer(m) {
-  const fin = x => typeof x === 'number' && isFinite(x), p = { id: String(m.id).slice(0, 24), name: String(m.name || 'Handy').slice(0, 24), wallEnd: fin(m.wallEnd) ? m.wallEnd : null, wallTake: fin(m.wallTake) ? m.wallTake : null, dist: null, foul: null, img: null, rx: Date.now() };
-  if (m.dist && fin(m.dist.m) && fin(m.dist.u95)) p.dist = { m: m.dist.m, u95: m.dist.u95, grade: ['gut', 'mittel', 'unsicher'].includes(m.dist.grade) ? m.dist.grade : 'unsicher' };
+  const fin = x => typeof x === 'number' && isFinite(x), p = { id: String(m.id).slice(0, 24), from: String(m.from || '').slice(0, 24), name: String(m.name || 'Handy').slice(0, 24), wallEnd: fin(m.wallEnd) ? m.wallEnd : null, wallTake: fin(m.wallTake) ? m.wallTake : null, dist: null, foul: null, img: null, rx: Date.now() };
+  if (m.dist && fin(m.dist.m) && fin(m.dist.u95) && m.dist.u95 > 0) p.dist = { m: m.dist.m, u95: m.dist.u95, grade: ['gut', 'mittel', 'unsicher'].includes(m.dist.grade) ? m.dist.grade : 'unsicher' };
   if (m.foul && ['clear', 'foul', 'unclear', 'unknown'].includes(m.foul.state)) p.foul = { state: m.foul.state, margin: fin(m.foul.margin) ? m.foul.margin : null, u95: fin(m.foul.u95) ? m.foul.u95 : null, why: String(m.foul.why || '').slice(0, 200) };
   if (p.foul && p.foul.state !== 'unknown' && (p.foul.margin == null || p.foul.u95 == null)) p.foul.state = 'unknown';
   if (typeof m.img === 'string' && m.img.length < 250000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.img)) p.img = m.img;
@@ -807,38 +816,56 @@ function cleanPeer(m) {
 }
 function onLinkMsg(m) {
   if (!m || m.k !== 'res' || m.id == null) return;
-  const p = cleanPeer(m), i = LK.inbox.findIndex(x => x.id === p.id && x.name === p.name);
+  const p = cleanPeer(m), i = LK.inbox.findIndex(x => x.id === p.id && x.from === p.from);
   if (i >= 0) LK.inbox[i] = p; else LK.inbox.push(p);
-  if (LK.inbox.length > 20) LK.inbox.shift();
-  if (S.stage === 'result' && S.res) { renderPeer(); if (peerFor(S.res)) toast('Ergebnis der zweiten Kamera ist da.'); }
+  if (LK.inbox.length > 30) LK.inbox.shift();
+  if (S.stage === 'result' && S.res) { const mine = LK.inbox[i >= 0 ? i : LK.inbox.length - 1]; renderResult(); if (hitFor(S.res, p.from) && hitFor(S.res, p.from).p === mine) toast('Ergebnis von ' + p.name + ' ist da.'); }
 }
-/* eigenes Ergebnis an das andere Handy schicken */
+/* eigenes Ergebnis an die anderen Handys schicken (immer der eigene Wert, nie die gemeinsame Weite, sonst würde doppelt gezählt) */
 function linkShare() {
   const l = LK.link; if (!l || !S.res || !['open', 'waiting', 'lost'].includes(l.state)) return;
-  const r = S.res, v = currentValue(), F = r.foul, msg = { k: 'res', id: String(r.wallEnd || Date.now()), wallEnd: r.wallEnd || Date.now(), wallTake: r.wallTake || null, name: ZW.deviceName(), dist: v ? { m: v.dist, u95: v.u95, grade: v.grade } : null, foul: null, img: null };
+  const r = S.res, v = ownValue(), F = r.foul, msg = { k: 'res', id: String(r.wallEnd || Date.now()), wallEnd: r.wallEnd || Date.now(), wallTake: r.wallTake || null, name: ZW.deviceName(), dist: v ? { m: v.dist, u95: v.u95, grade: v.grade } : null, foul: null, img: null };
   if (cfg.foul !== false && F) {
     msg.foul = { state: F.state, margin: F.margin == null ? null : F.margin, u95: F.u95 == null ? null : F.u95, why: F.why || '' };
     try { const c = document.createElement('canvas'); if (paintFoulShot(c, r, 480)) msg.img = c.toDataURL('image/jpeg', 0.78); } catch (e) { /* ohne Bild */ }
   }
   l.send(msg);
 }
-/* Welches Ergebnis des anderen Handys gehört zu diesem Sprung? Beide Absprungzeiten (Uhren abgeglichen), sonst die Zeit der Auswertung. */
-function peerFor(r) {
+/* Welches Ergebnis eines anderen Handys gehört zu diesem Sprung? Beide Absprungzeiten (Uhren abgeglichen), sonst die Zeit der Auswertung. */
+function hitFor(r, from) {
   const l = LK.link; if (!l || !r) return null; let best = null, bs = Infinity, exact = false;
   for (const p of LK.inbox) {
+    if (from && p.from !== from) continue;
     let d, ex = false;
-    if (r.wallTake && p.wallTake) { d = Math.abs(r.wallTake - l.toLocal(p.wallTake)); ex = true; if (d > 4000) continue; }
-    else if (r.wallEnd && p.wallEnd) { d = Math.abs(r.wallEnd - l.toLocal(p.wallEnd)); if (d > 60000) continue; } else continue;
+    if (r.wallTake && p.wallTake) { d = Math.abs(r.wallTake - l.toLocal(p.wallTake, p.from)); ex = true; if (d > 4000) continue; }
+    else if (r.wallEnd && p.wallEnd) { d = Math.abs(r.wallEnd - l.toLocal(p.wallEnd, p.from)); if (d > 60000) continue; } else continue;
     const sc = ex ? d : 1e5 + d; if (sc < bs) { bs = sc; best = p; exact = ex; }
   }
   return best ? { p: best, exact } : null;
 }
+const peerFor = r => hitFor(r, null);
+/* alle verbundenen anderen Handys mit ihrem Ergebnis zu diesem Sprung (hit ist null, solange es fehlt) */
+function peersFor(r) { const l = LK.link; return l ? l.peerList.map(dev => ({ dev, hit: hitFor(r, dev.id) })) : []; }
+const ORD = ['Zweite', 'Dritte'];
+/* Weiten aller Kameras zusammenführen, wenn sie zusammenpassen */
+function updateFuse() {
+  const r = S.res, own = r && r.ok ? ownValue() : null; S.fuseAll = null; S.fuse = null; S.fuseNames = [];
+  if (!own || own.manual || !LK.link) return;
+  const list = [{ m: own.dist, u95: own.u95, grade: own.grade }]; S.fuseNames = ['Diese Kamera'];
+  for (const { dev, hit } of peersFor(r)) if (hit && hit.p.dist) { list.push({ m: hit.p.dist.m, u95: hit.p.dist.u95, grade: hit.p.dist.grade }); S.fuseNames.push(dev.name || hit.p.name); }
+  if (list.length < 2) return;
+  const f = ZW.fuseDist(list); S.fuseAll = f; if (f && f.n >= 2 && !S.fuseOff) S.fuse = f;
+}
+function fuseNotes(addNote) {
+  const f = S.fuseAll; if (!f || !f.dropped.length) return;
+  for (const i of f.dropped) { const d = Math.abs(S.fuseList ? S.fuseList[i] - f.m : 0); addNote('warn', 'Die Weite von ' + S.fuseNames[i] + ' weicht um ' + nf(d * 100, 0) + ' cm ab und wurde nicht verwendet. Bitte mit dem Maßband nachprüfen.'); }
+}
 const sgnCm = x => (x > 0 ? '+' : x < 0 ? '−' : '') + cmAbs(x) + ' cm';
-function fusedText(F, pf, name) {
-  const fz = ZW.fuseFoul([F, pf]);
-  if (!fz.n) return { cls: 'neutral', title: 'Übertreten nicht prüfbar', text: 'Keine der beiden Kameras konnte den Absprung sicher beurteilen. Bitte selbst beurteilen.' };
-  const who = fz.n === 2 ? 'Beide Kameras zusammen' : fz.used[0] === 0 ? 'Nur diese Kamera konnte es beurteilen' : 'Nur die zweite Kamera (' + name + ') konnte es beurteilen', u = cmAbs(fz.u95);
-  if (fz.conflict) return { cls: 'warn', title: 'Die beiden Kameras widersprechen sich', text: 'Diese Kamera: ' + sgnCm(F.margin) + ', zweite Kamera: ' + sgnCm(pf.margin) + ' zur Linie (plus heißt jenseits). Bitte beide Absprungbilder ansehen und selbst entscheiden.' };
+function fusedText(F, pfs, names) {
+  const list = [F].concat(pfs), fz = ZW.fuseFoul(list), all = ['Diese Kamera'].concat(names);
+  if (!fz.n) return { cls: 'neutral', title: 'Übertreten nicht prüfbar', text: 'Keine der Kameras konnte den Absprung sicher beurteilen. Bitte selbst beurteilen.' };
+  const who = fz.n === list.length ? (list.length === 2 ? 'Beide Kameras zusammen' : 'Alle drei Kameras zusammen') : fz.n === 1 ? (fz.used[0] === 0 ? 'Nur diese Kamera konnte es beurteilen' : 'Nur ' + all[fz.used[0]] + ' konnte es beurteilen') : fz.n + ' von ' + list.length + ' Kameras zusammen', u = cmAbs(fz.u95);
+  if (fz.conflict) return { cls: 'warn', title: 'Die Kameras widersprechen sich', text: fz.used.map(i => all[i] + ': ' + sgnCm(list[i].margin)).join(', ') + ' zur Linie (plus heißt jenseits). Bitte alle Absprungbilder ansehen und selbst entscheiden.' };
   if (fz.state === 'clear') return { cls: 'good', title: 'Kein Übertreten erkannt', text: who + ': Die Fußspitze stand etwa ' + cmAbs(fz.margin) + ' cm vor der Linie (± ' + u + ' cm).' };
   if (fz.state === 'foul') return { cls: 'bad', title: 'Übertreten wahrscheinlich', text: who + ': Die Fußspitze stand etwa ' + cmAbs(fz.margin) + ' cm jenseits der Linie (± ' + u + ' cm). Bitte die Absprungbilder prüfen.' };
   return { cls: 'warn', title: 'Übertreten nicht sicher zu beurteilen', text: who + ': Die Fußspitze stand etwa ' + cmAbs(fz.margin) + ' cm ' + (fz.margin > 0 ? 'jenseits' : 'vor') + ' der Linie, bei einer Unsicherheit von ± ' + u + ' cm. Bitte die Absprungbilder prüfen.' };
@@ -846,28 +873,26 @@ function fusedText(F, pf, name) {
 const verdictHtml = t => (t.cls === 'good' ? ICON.ok : t.cls === 'neutral' ? ICON.info : ICON.bad) + '<div><b>' + esc(t.title) + '</b><span>' + esc(t.text) + '</span></div>';
 function renderPeer() {
   const box = $('peerBox'), fused = $('fusedVerdict'), own = $('ownLabel'), r = S.res, F = r && r.foul, l = LK.link;
-  const old = document.getElementById('peerDistNote'); if (old) old.remove();
-  const linked = l && (l.state === 'open' || l.state === 'lost') && cfg.foul !== false && F;
-  if (!linked) { box.hidden = true; fused.hidden = true; own.hidden = true; return; }
-  const hit = peerFor(r), name = peerName(), title = $('peerTitle'), pv = $('peerVerdict'), img = $('peerImg'), note = $('peerNote');
-  own.hidden = false; own.textContent = 'Diese Kamera (dieses Gerät)'; box.hidden = false; title.textContent = 'Zweite Kamera (' + name + ')';
-  if (!hit) {
-    fused.hidden = true; img.hidden = true; note.textContent = '';
-    pv.className = 'verdict neutral'; pv.innerHTML = ICON.info + '<div><b>Wartet auf das Ergebnis</b><span>Sobald das zweite Handy den Sprung ausgewertet hat, erscheint hier sein Urteil.</span></div>'; return;
-  }
-  const p = hit.p, pf = p.foul;
-  if (pf) { const t = foulText(pf); pv.className = 'verdict ' + t.cls; pv.innerHTML = verdictHtml(t); }
-  else { pv.className = 'verdict neutral'; pv.innerHTML = ICON.info + '<div><b>Keine Übertreten-Prüfung</b><span>Das zweite Handy hat dazu nichts geliefert.</span></div>'; }
-  if (p.img) { img.src = p.img; img.hidden = false; } else { img.removeAttribute('src'); img.hidden = true; }
-  const ft = fusedText(F, pf, name); fused.className = 'verdict ' + ft.cls; fused.innerHTML = verdictHtml(ft); fused.hidden = false;
-  let nt = ''; const v = currentValue();
-  if (p.dist && v) {
-    const d = (p.dist.m - v.dist) * 100, lim = Math.hypot(p.dist.u95, v.u95) * 100 + 5;
-    nt = 'Weite der zweiten Kamera: ' + nf(p.dist.m, 2) + ' m (' + (Math.abs(d) < 0.5 ? 'gleich wie' : (d >= 0 ? '+' : '−') + nf(Math.abs(d), 0) + ' cm zu') + ' dieser Kamera). ';
-    if (Math.abs(d) > lim) { const li = document.createElement('li'); li.id = 'peerDistNote'; li.className = 'warn'; li.textContent = 'Die beiden Kameras messen die Weite unterschiedlich (' + nf(Math.abs(d), 0) + ' cm). Bitte mit dem Maßband nachprüfen.'; $('resNotes').appendChild(li); }
-  }
-  if (!hit.exact) nt += 'Zugeordnet nach der Uhrzeit der Auswertung (' + new Date(l.toLocal(p.wallEnd)).toLocaleTimeString('de-DE') + '). Bitte prüfen, dass es derselbe Sprung ist.';
-  note.textContent = nt.trim();
+  const linked = l && (l.state === 'open' || l.state === 'lost') && l.peerList.length && cfg.foul !== false && F;
+  if (!linked) { box.hidden = true; fused.hidden = true; own.hidden = true; box.innerHTML = ''; return; }
+  const devs = peersFor(r), v = currentValue(); own.hidden = false; own.textContent = 'Diese Kamera (dieses Gerät)'; box.hidden = false; box.innerHTML = '';
+  const pfs = [], names = []; let anyHit = false;
+  devs.forEach(({ dev, hit }, k) => {
+    const sfx = k ? String(k + 1) : '', name = dev.name || 'Handy';
+    box.insertAdjacentHTML('beforeend', '<p class="small" id="peerTitle' + sfx + '" style="margin:16px 0 0;font-weight:600"></p><div class="verdict" id="peerVerdict' + sfx + '" style="margin-top:8px"></div><img class="foulcv" id="peerImg' + sfx + '" alt="Absprungbild" hidden><p class="small muted" id="peerNote' + sfx + '" style="margin:6px 0 0"></p>');
+    const title = $('peerTitle' + sfx), pv = $('peerVerdict' + sfx), img = $('peerImg' + sfx), note = $('peerNote' + sfx);
+    title.textContent = ORD[k] + ' Kamera (' + name + ')';
+    if (!hit) { pv.className = 'verdict neutral'; pv.innerHTML = ICON.info + '<div><b>Wartet auf das Ergebnis</b><span>Sobald dieses Handy den Sprung ausgewertet hat, erscheint hier sein Urteil.</span></div>'; return; }
+    anyHit = true; const p = hit.p, pf = p.foul; pfs.push(pf); names.push(name);
+    if (pf) { const t = foulText(pf); pv.className = 'verdict ' + t.cls; pv.innerHTML = verdictHtml(t); }
+    else { pv.className = 'verdict neutral'; pv.innerHTML = ICON.info + '<div><b>Keine Übertreten-Prüfung</b><span>Dieses Handy hat dazu nichts geliefert.</span></div>'; }
+    if (p.img) { img.src = p.img; img.hidden = false; }
+    let nt = ''; if (p.dist && v) { const d = (p.dist.m - ownValue().dist) * 100; nt = 'Weite dieser Kamera: ' + nf(p.dist.m, 2) + ' m (' + (Math.abs(d) < 0.5 ? 'gleich wie' : (d >= 0 ? '+' : '−') + nf(Math.abs(d), 0) + ' cm zu') + ' deiner Kamera). '; }
+    if (!hit.exact) nt += 'Zugeordnet nach der Uhrzeit der Auswertung (' + new Date(l.toLocal(p.wallEnd, p.from)).toLocaleTimeString('de-DE') + '). Bitte prüfen, dass es derselbe Sprung ist.';
+    note.textContent = nt.trim();
+  });
+  if (!anyHit) { fused.hidden = true; return; }
+  const ft = fusedText(F, pfs, names); fused.className = 'verdict ' + ft.cls; fused.innerHTML = verdictHtml(ft); fused.hidden = false;
 }
 
 /* ----- Verbinden: Dialog (Auswahl, Beitreten, Raum, Verbunden) */
@@ -876,7 +901,7 @@ const LK_HTML = '<h3>Zweites Handy verbinden</h3>'
   + '<div id="lkArt" hidden><p>Hier im Claude-Fenster ist die Verbindung nicht möglich. Das Fenster erlaubt keine Verbindung ins Internet und keine Kamera.</p><p>Bitte die App direkt öffnen, auf <b>beiden</b> Handys:</p><p><a id="lkArtLink" class="btn primary" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none"></a></p></div>'
   + '<div id="lkPick"><p class="small" style="margin-top:0">Welches Handy ist das hier?</p>'
   + '<button type="button" class="btn primary" id="lkMain" style="width:100%;min-height:52px">Hauptkamera: Code anzeigen</button>'
-  + '<button type="button" class="btn" id="lkSecond" style="width:100%;min-height:52px;margin-top:8px">Zweite Kamera: Code eingeben</button>'
+  + '<button type="button" class="btn" id="lkSecond" style="width:100%;min-height:52px;margin-top:8px">Weitere Kamera: Code eingeben</button>'
   + '<p class="small muted" style="margin:12px 0 0">Am einfachsten: Auf der Hauptkamera erscheint ein QR-Code. Die zweite Kamera scannt ihn mit der normalen Kamera-App des Handys, mehr ist nicht nötig. Beide Handys brauchen Internet, es muss nicht dasselbe Netz sein.</p></div>'
   + '<div id="lkJoinView" hidden><p class="small" style="margin-top:0">Code von der Hauptkamera eintippen. Groß- und Kleinschreibung ist egal.</p>'
   + '<div class="row" style="align-items:center"><input class="lkurl" id="lkIn" aria-label="Code von der Hauptkamera" placeholder="XXXX-XXXX" maxlength="60" autocomplete="off" autocapitalize="characters" spellcheck="false" style="font-size:20px;letter-spacing:.08em"><button type="button" class="btn primary" id="lkJoin">Beitreten</button></div>'
@@ -887,9 +912,9 @@ const LK_HTML = '<h3>Zweites Handy verbinden</h3>'
   + '<div class="row" style="align-items:center"><input class="lkurl" id="lkUrl" readonly aria-label="Link zum Verbinden"><button type="button" class="btn sm" id="lkCopy">Link kopieren</button><button type="button" class="btn sm" id="lkShare" hidden>Teilen</button></div>'
   + '<p id="lkStat" class="small" style="margin:10px 0 0;font-weight:600"></p>'
   + '<div class="row" style="margin-top:8px"><button type="button" class="btn sm primary" id="lkRetry" hidden>Erneut versuchen</button><button type="button" class="btn sm" id="lkNew">Neuer Code</button><button type="button" class="btn sm ghost" id="lkLeave">Abbrechen</button></div></div>'
-  + '<div id="lkDone" hidden><p><b id="lkWho"></b> ist verbunden. Beide Handys tauschen jetzt ihre Ergebnisse aus. Es geht kein Video über den Vermittler, nur kleine Ergebnisse, und alles ist mit dem Code verschlüsselt.</p>'
+  + '<div id="lkDone" hidden><p><b id="lkWho"></b> <span id="lkWhoV">ist verbunden</span>. Die Handys tauschen jetzt ihre Ergebnisse aus. Mit bis zu drei Handys wird die Weite genauer. Es geht kein Video über den Vermittler, nur kleine Ergebnisse, und alles ist mit dem Code verschlüsselt.</p>'
   + '<p class="small" style="font-weight:600;margin-bottom:4px">So steht die zweite Kamera gut</p><ul class="small" style="margin:0 0 10px;padding-left:20px;display:grid;gap:4px"><li>Quer zur Sprungrichtung, in etwa auf Höhe der Absprunglinie und der Zone, am besten auf der anderen Seite der Bahn als das erste Handy.</li><li>Fest montiert (Stativ, Klammer), nicht von Hand gehalten.</li><li>Auf jedem Handy die Zone eigens markieren und „Absprunglinie liegt links/rechts“ passend zum eigenen Bild wählen.</li><li>Auf beiden Handys die Live-Kamera starten, bevor der Springer losläuft. Beide Handys im Vordergrund lassen.</li></ul>'
-  + '<div class="row"><button type="button" class="btn sm" id="lkHang">Verbindung trennen</button></div></div>'
+  + '<div class="row"><button type="button" class="btn sm primary" id="lkAdd">Drittes Handy hinzufügen</button><button type="button" class="btn sm" id="lkHang">Verbindung trennen</button></div></div>'
   + '<p id="lkMsg" class="small lkmsg" role="status"></p>'
   + '<details id="lkDet" style="margin-top:8px" hidden><summary class="small" style="cursor:pointer">Verbindungsdetails</summary><div id="lkBr" class="small" style="display:grid;gap:2px;margin-top:6px"></div></details>'
   + '<div class="row" style="justify-content:flex-end;margin-top:6px"><button type="button" class="btn" id="lkClose">Schließen</button></div>';
@@ -912,25 +937,26 @@ function openLinkDialog() {
   q('lkIn').addEventListener('input', () => { if (/[#=]/.test(q('lkIn').value) && ZW.relayParse(q('lkIn').value)) go(); });
   q('lkNew').onclick = () => joinRoom(ZW.relayNewCode(), 'main');
   q('lkRetry').onclick = () => joinRoom(LK.code, LK.role);
-  q('lkLeave').onclick = () => { if (LK.link) LK.link.close(); roomForget(); LK.code = ''; LK.view = 'pick'; setLkMsg(''); linkChip(); };
+  q('lkLeave').onclick = () => { if (peerCount() > 0) { LK.addView = false; renderLkDialog(); return; } if (LK.link) LK.link.close(); roomForget(); LK.code = ''; LK.view = 'pick'; setLkMsg(''); linkChip(); };
+  q('lkAdd').onclick = () => { LK.addView = true; renderLkDialog(); };
   q('lkHang').onclick = () => { if (LK.link) LK.link.close(); roomForget(); LK.inbox = []; LK.code = ''; LK.view = 'pick'; linkChip(); renderPeer(); dlg.close(); toast('Verbindung getrennt.'); };
   q('lkClose').onclick = () => dlg.close();
   LK.view = LK.link && LK.code ? 'room' : 'pick'; renderLkDialog();
 }
 function renderLkDialog() {
-  const d = LK.dlg; if (!d) return; const q = id => d.box.querySelector('#' + id), l = LK.link, st = l ? l.state : 'idle', has = !!(l && LK.code && st !== 'idle' && st !== 'closed'), done = has && st === 'open';
+  const d = LK.dlg; if (!d) return; const q = id => d.box.querySelector('#' + id), l = LK.link, st = l ? l.state : 'idle', has = !!(l && LK.code && st !== 'idle' && st !== 'closed'), done = has && st === 'open' && !(LK.addView && peerCount() < 2);
   if (IN_CLAUDE) { for (const id of ['lkPick', 'lkJoinView', 'lkRoom', 'lkDone', 'lkDet']) q(id).hidden = true; q('lkArt').hidden = false; return; }
   const view = has ? 'room' : (LK.view === 'join' ? 'join' : 'pick');
-  q('lkPick').hidden = view !== 'pick'; q('lkJoinView').hidden = view !== 'join'; q('lkRoom').hidden = view !== 'room' || done; q('lkDone').hidden = !done; q('lkWho').textContent = peerName();
+  q('lkPick').hidden = view !== 'pick'; q('lkJoinView').hidden = view !== 'join'; q('lkRoom').hidden = view !== 'room' || done; q('lkDone').hidden = !done; q('lkWho').textContent = peerNames(); q('lkWhoV').textContent = peerCount() > 1 ? 'sind verbunden' : 'ist verbunden'; q('lkAdd').hidden = peerCount() >= 2 || LK.role !== 'main';
   if (view === 'room') {
     q('lkCode').textContent = ZW.relayFormat(LK.code); const url = ZW.relayUrl(LK.code), main = LK.role === 'main';
     if (q('lkUrl').value !== url) { q('lkUrl').value = url; try { ZW.qrDraw(q('lkQr'), url, { ecl: 'L', px: 7 }); q('lkQr').dataset.ok = '1'; } catch (e) { q('lkQr').dataset.ok = ''; } }
     q('lkQr').hidden = !q('lkQr').dataset.ok || !main;
-    q('lkHow').textContent = main ? 'Zweite Kamera: Seite öffnen und diesen QR-Code mit der Kamera-App scannen. Oder den Link schicken. Oder den Code eintippen („Zweite Kamera: Code eingeben“). Das geht in jedem Netz, auch mit Mobilfunk.' : 'Dieses Handy ist dem Raum beigetreten. Sobald die Hauptkamera da ist, verbinden sich beide von selbst.';
+    q('lkHow').textContent = main ? 'Zweite Kamera: Seite öffnen und diesen QR-Code mit der Kamera-App scannen. Oder den Link schicken. Oder den Code eintippen („Weitere Kamera: Code eingeben“). Bis zu drei Handys gehen in einen Raum. Das geht in jedem Netz, auch mit Mobilfunk.' : 'Dieses Handy ist dem Raum beigetreten. Sobald die Hauptkamera da ist, verbinden sich beide von selbst.';
     const sts = l && l.status ? Object.entries(l.status) : [], okN = sts.filter(e => e[1].s === 'ok').length;
     let txt = { connecting: 'Verbinde mit dem Vermittler …', waiting: main ? 'Warte auf das zweite Handy …' : 'Warte auf die Hauptkamera …', lost: 'Verbindung unterbrochen. Neuer Versuch läuft …', failed: 'Keine Verbindung zum Vermittler.' }[st] || '';
     if (st === 'waiting' && sts.length > okN) txt += ' (' + okN + ' von ' + sts.length + ' Vermittlern erreicht. Finden sich die Handys nicht, sperrt eines der Netze einen anderen Vermittler.)';
-    q('lkStat').textContent = txt; q('lkRetry').hidden = st !== 'failed';
+    q('lkStat').textContent = txt; q('lkRetry').hidden = st !== 'failed'; q('lkNew').hidden = peerCount() > 0; q('lkLeave').textContent = peerCount() > 0 ? 'Zurück' : 'Abbrechen';
     const br = q('lkBr'); br.textContent = ''; for (const [u, x] of sts) { const r = document.createElement('div'); r.textContent = (x.s === 'ok' ? '✓ ' : x.s === 'fail' ? '✗ ' : '… ') + ZW.relayLabel(u) + (x.s === 'fail' && x.err ? ': ' + x.err : ''); br.appendChild(r); }
     q('lkDet').hidden = !sts.length;
   } else q('lkDet').hidden = true;

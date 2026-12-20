@@ -1,0 +1,11 @@
+const ZW = require('../src/core.js'); let fails = 0; const ok = (c, m) => { console.log((c ? 'OK   ' : 'FEHLER ') + m); if (!c) fails++; };
+const f = (l, r) => ZW.fuseDist(l, r);
+let r = f([{ m: 4.80, u95: .05, grade: 'gut' }, { m: 4.83, u95: .05, grade: 'gut' }, { m: 4.78, u95: .05, grade: 'gut' }]);
+ok(r.n === 3 && r.u95 < .04 && r.u95 > .03 && Math.abs(r.m - 4.803) < .005 && r.grade === 'gut', '3 passende Kameras: u95 ' + (r.u95 * 100).toFixed(1) + ' cm, m ' + r.m.toFixed(3));
+r = f([{ m: 4.80, u95: .05, grade: 'gut' }, { m: 4.83, u95: .05, grade: 'gut' }]); ok(r.n === 2 && r.u95 < .05 && r.u95 > .036, '2 Kameras: u95 ' + (r.u95 * 100).toFixed(1) + ' cm');
+r = f([{ m: 4.80, u95: .05, grade: 'gut' }, { m: 4.82, u95: .05, grade: 'gut' }, { m: 5.40, u95: .05, grade: 'gut' }]); ok(r.n === 2 && r.dropped[0] === 2 && r.conflict && Math.abs(r.m - 4.81) < .01, 'Ausreißer wird nicht verwendet: n=' + r.n + ' dropped=' + r.dropped);
+r = f([{ m: 4.80, u95: .05, grade: 'gut' }, { m: 5.40, u95: .05, grade: 'gut' }]); ok(r.n === 1 && r.conflict && r.used[0] === 0 && r.u95 === .05, 'zwei widersprüchliche Kameras: keine Zusammenführung, eigene Weite bleibt');
+r = f([{ m: 4.80, u95: .03, grade: 'gut' }, { m: 4.90, u95: .30, grade: 'unsicher' }]); ok(r.n === 2 && Math.abs(r.m - 4.80) < .02 && r.grade !== 'gut', 'unsichere Kamera zieht nicht herunter, Güte bleibt vorsichtig: ' + r.m.toFixed(3) + ' ' + r.grade);
+r = f([{ m: 4.80, u95: .08, grade: 'mittel' }, { m: 4.82, u95: .08, grade: 'mittel' }, { m: 4.79, u95: .08, grade: 'mittel' }]); ok(r.grade === 'mittel' && r.u95 < .08 && r.u95 > .05, '3x mittel bleibt mittel (u95 ' + (r.u95 * 100).toFixed(1) + '): ' + r.grade);
+r = f([{ m: 4.80, u95: .05 }, null, { m: NaN, u95: .05 }]); ok(r.n === 1, 'ungültige Einträge werden übergangen');
+console.log(fails ? 'FEHLGESCHLAGEN: ' + fails : 'ALLES OK'); process.exit(fails ? 1 : 0);

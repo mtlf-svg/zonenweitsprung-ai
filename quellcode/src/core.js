@@ -487,6 +487,27 @@ function findImprint(p) {
     const footprintLike = c.areaCm2 <= 700 && longSide <= 65 && shortSide >= 3 && aspect <= 5.5;
     if (!footprintLike) { c.shapeOdd = true; shadowShapeSuppressed++; }
   }
+  // Sandstruktur: Ein Abdruck verschiebt Körner, das Verhältnis nachher/vorher wird dort "rau". Ein Schatten dunkelt nur
+  // gleichmäßig ab (glatt, bis auf Kamerarauschen). Rauigkeit = Hochpass des Log-Verhältnisses im Inneren der Fläche,
+  // geteilt durch dieselbe Größe auf ungestörtem Boden. Dient als Beleg, nicht als alleiniges Urteil.
+  {
+    const hn = new Float32Array(n), hd = new Float32Array(n), bn2 = new Float32Array(n), bd2 = new Float32Array(n), t2 = new Float32Array(n), Hf = new Float32Array(n), r3 = 3;
+    for (let o = 0; o < n; o++) { hn[o] = valid[o] ? L[o] : 0; hd[o] = valid[o]; }
+    boxBlur(hn, nx, ny, r3, bn2, t2); boxBlur(hd, nx, ny, r3, bd2, t2);
+    const dm = new Uint8Array(n); dilate3(mask, nx, ny, dm); const dm2 = new Uint8Array(n); dilate3(dm, nx, ny, dm2); const refv = [];
+    for (let o = 0; o < n; o++) if (valid[o] && bd2[o] > 0.3) { Hf[o] = L[o] - bn2[o] / bd2[o]; if (!dm2[o] && (o & 3) === 0) refv.push(Math.abs(Hf[o])); }
+    const refS = refv.length > 200 ? 1.4826 * median(refv) : 0;
+    const e1 = new Uint8Array(n), e2 = new Uint8Array(n), e3 = new Uint8Array(n); erode3(mask, nx, ny, e1); erode3(e1, nx, ny, e2); erode3(e2, nx, ny, e3); // nur tiefes Inneres, Ränder (Halbschatten, Kanten) zählen nicht
+    for (const c of comps) {
+      const av = [];
+      for (let j = Math.max(c.iy0, 1); j <= Math.min(c.iy1, ny - 2); j++) for (let i = Math.max(c.ix0, 1); i <= Math.min(c.ix1, nx - 2); i++) {
+        const o = j * nx + i; if (cc.labels[o] !== c.id || !e3[o] || !valid[o] || bd2[o] <= 0.3) continue;
+        av.push(Math.abs(Hf[o]));
+      }
+      c.texN = av.length; c.texR = av.length >= 25 && refS > 0 ? 1.4826 * median(av) / refS : null;
+      c.smooth = c.texR != null && c.texN >= 100 && c.texR < 2.2; // glatt wie ein Schatten: nur Abdunkelung, keine verschobenen Körner
+    }
+  }
   for (const c of comps) {
     const cols = new Int32Array(nx); let sumD = 0, sumU = 0, sumL = 0;
     for (let j = c.iy0; j <= c.iy1; j++) for (let i = c.ix0; i <= c.ix1; i++) {
@@ -1118,7 +1139,7 @@ class Analyzer {
     res.shadowDropped = shadowDropped.map(c => ({ minX: c.minX, maxX: c.maxX, areaCm2: c.areaCm2, contrast: c.contrast, why: c.shadowWhy }));
     if (shadowDropped.length) note('info', 'Eine große, dunkle Fläche im Sand (' + shadowDropped.map(c => (c.areaCm2 / 1e4).toFixed(1) + ' m²').join(', ') + ') wurde als Schatten gewertet und nicht als Abdruck.');
     res.imgW = w; res.imgH = h; res.evidence = ev.evidence;
-    res.contacts = comps.map(c => ({ id: c.id, minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, yAtMin: c.yAtMin, cx: c.cx, cy: c.cy, areaCm2: c.areaCm2, snr: c.snr }));
+    res.contacts = comps.map(c => ({ id: c.id, minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, yAtMin: c.yAtMin, cx: c.cx, cy: c.cy, areaCm2: c.areaCm2, snr: c.snr, texR: c.texR, texN: c.texN, smooth: !!c.smooth, shadowLike: c.shadowLike || false }));
     if (!comps.length) { res.status = 'noimprint'; note('error', 'Es wurde kein Abdruck im Sand gefunden. Möglicherweise ist der Kontrast zu gering oder die Landung nicht im Bild.'); return res; }
 
     // --- Landung zuordnen: Gruppe der Kontakte, die zu den Füßen im Video passen
@@ -1128,8 +1149,13 @@ class Analyzer {
     };
     const fLo = Elo - 0.05, fHi = Ehi + 0.05, fLen = Math.max(0.15, fHi - fLo);
     const ovl = c => Math.max(0, Math.min(c.maxX, fHi) - Math.max(c.minX, fLo));
+    const fits = c => ovl(c) >= 0.5 * Math.min(c.maxX - c.minX, fLen) && Math.abs(c.cy - E[1]) < 1.6;
+    if (comps.some(c => c.smooth) && comps.some(c => !c.smooth && fits(c))) {
+      const sm = comps.filter(c => c.smooth); res.smoothDropped = sm.length;
+      for (let k = comps.length - 1; k >= 0; k--) if (comps[k].smooth) comps.splice(k, 1);
+      const big = sm.filter(c => c.areaCm2 >= 1000); if (big.length) note('info', 'Eine glatte Fläche ohne Sandstruktur (' + big.map(c => (c.areaCm2 / 1e4).toFixed(2) + ' m²').join(', ') + ') wurde als Schatten gewertet und nicht als Abdruck.');
+    }
     if (comps.some(c => c.shapeOdd)) {
-      const fits = c => ovl(c) >= 0.5 * Math.min(c.maxX - c.minX, fLen) && Math.abs(c.cy - E[1]) < 1.6;
       if (comps.some(c => !c.shapeOdd && fits(c))) { let n = 0; for (let k = comps.length - 1; k >= 0; k--) if (comps[k].shapeOdd) { comps.splice(k, 1); n++; } res.shapeDropped = n; }
     }
     let grp = comps.filter(c => ovl(c) >= 0.5 * Math.min(c.maxX - c.minX, fLen) && Math.abs(c.cy - E[1]) < 1.6);
@@ -1178,6 +1204,7 @@ class Analyzer {
     if (chLen > 0.9) sPlaus = Math.max(sPlaus, 0.2 * (chLen - 0.9) + 0.05);
     if (o.mode !== 'nearest' && first.minX - nearest.minX > 0.5) sPlaus = Math.max(sPlaus, 0.15);
     if (shadowDropped.some(c => c.minX < chosen.minX - 0.1)) { sPlaus = Math.max(sPlaus, 0.06); note('warn', 'Die dunkle Fläche lag vor dem gewählten Abdruck. Sie wurde als Schatten gewertet; bitte im Ergebnisbild prüfen, dass dort kein Abdruck war.'); }
+    if (chosen.smooth) sPlaus = Math.max(sPlaus, 0.08);
     if (o.mode !== 'nearest' && chosen.areaCm2 > 700) sPlaus = Math.max(sPlaus, 0.12); // Fläche größer als zwei Füße: vermutlich Gesäß oder Hände, nicht der erste Bodenkontakt
     const parts = { geometrie: mc.sx, kante: sEdge, referenz: sRes, kamera: sCam, kontrast: sContrast, raster: sSampling, plausibilitaet: sPlaus };
     let var_ = 0; for (const k in parts) var_ += parts[k] * parts[k];
@@ -1255,6 +1282,9 @@ class Analyzer {
     res.footDelta = dFoot;
     if (ev.evidence === 'stop') down(1, 'Die Flugphase war im Bild kaum zu erkennen (Kamera zu hoch oder zu weit weg). Der Landezeitpunkt wurde nur am abrupten Stehenbleiben des Springers festgemacht.');
     else if (ev.evidence === 'weakFlight') { level = Math.min(level, 2); note('info', 'Die Flugphase war im Bild nur schwach zu erkennen. Der Landezeitpunkt stützt sich zusätzlich auf das Stehenbleiben des Springers.'); }
+    res.imprintCheck = { texR: chosen.texR == null ? null : +chosen.texR.toFixed(2), texN: chosen.texN, smooth: !!chosen.smooth, smoothDropped: res.smoothDropped || 0, verdict: chosen.texR == null ? 'zuklein' : chosen.smooth ? 'glatt' : chosen.texR < 3 ? 'schwach' : 'struktur' };
+    if (res.imprintCheck.verdict === 'struktur') note('info', 'Abdruck-Prüfung: Die Fläche zeigt Sandstruktur (Prüfwert ' + chosen.texR.toFixed(1) + '). Das spricht für einen echten Abdruck und gegen einen Schatten. Eine Garantie ist es nicht.');
+    if (chosen.smooth) down(1, 'Die Fläche zeigt keine Sandstruktur (zu glatt, wie bei einem Schatten oder bei unscharfem Video). Bitte im Ergebnisbild prüfen, dass dort wirklich ein Abdruck ist.');
     if (chosen.areaCm2 < 60) down(1, 'Vom Abdruck wurde nur ein kleines Stück erkannt (' + chosen.areaCm2.toFixed(0) + ' cm²). Die wahre Kante kann weiter vorn liegen.');
     else if (chosen.areaCm2 < 120) down(2, 'Der erkannte Abdruck ist klein (' + chosen.areaCm2.toFixed(0) + ' cm²). Rand eventuell unvollständig.');
     if (o.mode !== 'nearest' && chosen.areaCm2 > 700) down(1, 'Die Abdruckfläche ist sehr groß (' + chosen.areaCm2.toFixed(0) + ' cm²), vermutlich Gesäß oder Hände. Der erste Bodenkontakt ist dann nicht eindeutig; nach Regelwerk zählt der nächste Abdruck (Einstellung „Nächster Abdruck“).');
@@ -1330,8 +1360,33 @@ function fuseFoul(list) {
   return { state, margin: m, u95: u, n: use.length, conflict, used };
 }
 
+/* ------------------------------------------- Mehrere Kameras: Weiten zusammenführen */
+// list: [{m (Meter), u95 (Meter), grade?}], Eintrag 0 ist diese Kamera. Kameras teilen Fehlerquellen (gleiche Zone, gleiche Abdruckwahl):
+// rho = angenommene Korrelation der Fehler. Es wird nur zusammengeführt, was zusammenpasst; Ausreißer bleiben draußen und werden gemeldet.
+function fuseDist(list, rho) {
+  rho = rho == null ? 0.3 : rho;
+  const L = (list || []).map((x, i) => (x && isFinite(x.m) && x.u95 > 0 ? Object.assign({ i }, x) : null)).filter(Boolean);
+  if (!L.length) return null;
+  const fits = (a, b) => Math.abs(a.m - b.m) <= Math.hypot(a.u95, b.u95) * Math.sqrt(1 - rho) + 0.02;
+  let best = null;
+  for (let mask = 1; mask < (1 << L.length); mask++) {
+    const sub = L.filter((_, k) => mask & (1 << k)); let okAll = true;
+    for (let a = 0; a < sub.length && okAll; a++) for (let b = a + 1; b < sub.length; b++) if (!fits(sub[a], sub[b])) { okAll = false; break; }
+    if (!okAll) continue;
+    const spread = Math.max(...sub.map(x => x.m)) - Math.min(...sub.map(x => x.m)), own = sub.some(x => x.i === 0) ? 1 : 0;
+    if (!best || sub.length > best.sub.length || (sub.length === best.sub.length && (own > best.own || (own === best.own && spread < best.spread)))) best = { sub, spread, own };
+  }
+  const sub = best.sub, dropped = L.filter(x => !sub.includes(x)).map(x => x.i);
+  const sg = sub.map(x => x.u95 / 1.96), w = sg.map(s => 1 / (s * s)), sw = w.reduce((a, b) => a + b, 0), m = sub.reduce((a, x, k) => a + w[k] * x.m, 0) / sw;
+  let v = 0; for (let a = 0; a < sub.length; a++) for (let b = 0; b < sub.length; b++) v += w[a] * w[b] * sg[a] * sg[b] * (a === b ? 1 : rho);
+  const u95 = sub.length > 1 ? 1.96 * Math.sqrt(v) / sw : sub[0].u95, lv = g => (g === 'gut' ? 3 : g === 'mittel' ? 2 : 1);
+  let level = u95 <= 0.05 ? 3 : u95 <= 0.10 ? 2 : 1;
+  if (sub.length > 1) { const bestLv = Math.max(...sub.map(x => lv(x.grade || 'unsicher'))); level = Math.min(level, Math.min(3, bestLv + 1)); if (sub.some(x => lv(x.grade || 'unsicher') === 1)) level = Math.min(level, 2); }
+  return { m, u95, n: sub.length, used: sub.map(x => x.i), dropped, conflict: dropped.length > 0, list: list.map(x => (x && isFinite(x.m) ? x.m : NaN)), grade: level === 3 ? 'gut' : level === 2 ? 'mittel' : 'unsicher', spread: best.spread };
+}
+
 Object.assign(ZW, { clamp, median, mulberry32, gauss, bilin, fitHomography, applyH, inv3, mul3, makeCalibration, imgToWorld, worldToImg, localScale,
   mcUncertainty, calibrationReport, boxBlur, erode3, dilate3, labelCC, extractPatches, trackPatches, summarizeShift, detectEvents, findImprint,
-  Analyzer, formatResult, renderTopDown, cholesky, laneBaseline, refineCorner, fitSideLine, refineQuad, fuseFoul });
+  Analyzer, formatResult, renderTopDown, cholesky, laneBaseline, refineCorner, fitSideLine, refineQuad, fuseFoul, fuseDist });
 if (typeof module !== 'undefined' && module.exports) module.exports = ZW;
 })(typeof window !== 'undefined' ? window : globalThis);
