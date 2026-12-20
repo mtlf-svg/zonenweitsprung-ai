@@ -158,9 +158,12 @@
           <h3>Video-Fenster</h3>
           <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgPip" checked> Video beim Messen in einem schwebenden Fenster zeigen</label>
           <p class="small muted" style="margin:8px 0 0">Das Fenster lässt sich verschieben und in der Größe ändern. Wo der Browser es erlaubt, kann es als eigenes Fenster neben anderen Apps laufen. Bei der Live-Aufnahme bleibt der Bildschirm an.</p>
+          <h3>Zone</h3>
+          <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgZoneAuto" checked> Zone bei der Live-Kamera automatisch übernehmen</label>
+          <p class="small muted" style="margin:8px 0 0">Die App sucht die Zone im Kamerabild. Hält man das Handy einen Moment ruhig, übernimmt sie die gefundene Zone und rastet die Ecken an den Linien ein. Danach lässt sich alles von Hand korrigieren. Ausgeschaltet bleibt es beim Knopf „Zone übernehmen“.</p>
           <h3>Zweites Handy</h3>
-          <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgStun" checked> Auch über Mobilfunk oder fremde Netze verbinden</label>
-          <p class="small muted" style="margin:8px 0 0">Beim Verbinden fragt der Browser einen öffentlichen Auskunftsdienst (STUN von Google) nach seiner Netzadresse. Ohne diese Option klappt die Verbindung nur im selben WLAN. Videos und Bilder gehen nie über einen Server, nur die Ergebnisse laufen direkt von Handy zu Handy.</p>
+          <div class="field" style="max-width:420px"><label for="cfgBroker">Eigener Vermittler (optional)</label><input id="cfgBroker" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="wss://mein-server.de:8084/mqtt"></div>
+          <p class="small muted" style="margin:8px 0 0">Beide Handys finden sich über einen Vermittler im Internet, mit Code oder QR-Code, in jedem Netz. Darüber laufen nur kleine Ergebnisse und ein Foto vom Absprung, kein Video, und alles ist mit dem Code verschlüsselt. Standardmäßig nutzt die App öffentliche, kostenlose MQTT-Vermittler. Sperrt dein Netz sie, trage hier einen eigenen ein. Beide Handys brauchen denselben Eintrag.</p>
           <h3>Übertreten</h3>
           <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgFoul" checked> Übertreten beim Absprung prüfen</label>
           <div class="field" style="width:200px;margin-top:8px"><label for="cfgZone">Absprungzone, Tiefe (cm)</label><input id="cfgZone" type="text" inputmode="decimal" autocomplete="off" value="0"></div>

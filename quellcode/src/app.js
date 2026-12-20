@@ -3,7 +3,7 @@
 'use strict';
 const ZW = window.ZW, $ = id => document.getElementById(id), clamp = ZW.clamp;
 const STORE = 'zwsm.v1';
-const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, foul: true, zoneDepth: 0, stun: true, jumps: [] };
+const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, foul: true, zoneDepth: 0, zoneAuto: true, broker: '', jumps: [] };
 let cfg = Object.assign({}, defaults);
 try { const j = JSON.parse(localStorage.getItem(STORE) || 'null'); if (j && typeof j === 'object') cfg = Object.assign({}, defaults, j); } catch (e) { /* kein Speicher */ }
 const persist = () => { try { localStorage.setItem(STORE, JSON.stringify(cfg)); } catch (e) { /* ignorieren */ } };
@@ -62,7 +62,7 @@ function syncCfgUi() {
   setSeg(['modeFirst', 'modeNear'], cfg.mode === 'first' ? 'modeFirst' : 'modeNear');
   setSeg(['takeL', 'takeR'], cfg.takeoff === 'left' ? 'takeL' : 'takeR');
   document.querySelectorAll('[data-res]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.res === cfg.res ? 'true' : 'false'));
-  $('cfgPip').checked = !!cfg.pip; $('cfgFoul').checked = cfg.foul !== false; $('cfgZone').value = cfg.zoneDepth || 0; $('cfgStun').checked = cfg.stun !== false;
+  $('cfgPip').checked = !!cfg.pip; $('cfgFoul').checked = cfg.foul !== false; $('cfgZone').value = cfg.zoneDepth || 0; $('cfgBroker').value = cfg.broker || ''; $('cfgZoneAuto').checked = cfg.zoneAuto !== false;
 }
 function readDims(a, b) {
   const L = num($(a).value), W = num($(b).value);
@@ -716,13 +716,27 @@ async function startLive() {
   S.live = { stream, v, can, g, W, H, raf: 0 };
   $('flowCard').hidden = false; $('steps').parentElement.hidden = false; setStage('calib'); $('calPanel').hidden = true; $('idleCard').hidden = true;
   // Vorschau mit automatischer Zonenerkennung
-  let lastDet = 0, quad = null, conf = 0;
+  let lastDet = 0, quad = null, conf = 0, stable = 0, vfail = false;
   const loop = ts => {
     if (!S.live || S.stage !== 'calib' || S.calib) return;
     g.drawImage(v, 0, 0, W, H); const id = g.getImageData(0, 0, W, H); putImage(id.data, W, H);
-    if (ts - lastDet > 1400) { lastDet = ts; try { const r = ZW.detectZone(id.data, W, H, cfg.L, cfg.W); if (r.ok && r.cands[0].conf >= 0.35) { quad = ZW.orientQuad(r.cands[0].corners, cfg.takeoff); conf = r.cands[0].conf; } else { quad = null; } } catch (e) { quad = null; } }
-    if (quad) { cx.beginPath(); quad.forEach((p, i) => (i ? cx.lineTo(p[0], p[1]) : cx.moveTo(p[0], p[1]))); cx.closePath(); cx.lineWidth = 3 * px(); cx.strokeStyle = '#f2c230'; cx.stroke(); }
-    hud([{ t: quad ? 'Zone erkannt' : 'Zone suchen: Kamera so halten, dass die Markierung im Bild ist', c: quad ? 'good' : 'warn' }]);
+    if (ts - lastDet > 1200) {
+      lastDet = ts; let nq = null, nc = 0;
+      try { const r = ZW.detectZone(id.data, W, H, cfg.L, cfg.W); if (r.ok && r.cands[0].conf >= 0.35) { nq = ZW.orientQuad(r.cands[0].corners, cfg.takeoff); nc = r.cands[0].conf; } } catch (e) { nq = null; }
+      // Stabil, wenn das Viereck bei mehreren Messungen hintereinander fast an derselben Stelle liegt
+      if (nq && quad && nq.every((p, i) => Math.hypot(p[0] - quad[i][0], p[1] - quad[i][1]) <= 0.012 * W)) stable++; else stable = nq ? 1 : 0;
+      quad = nq; conf = nc;
+      if (stable < 3) vfail = false;
+      // Übernommen wird nur, wenn die geprüfte Zonensuche (Linien einrasten) dieselbe Zone bestätigt. Das wird einmal je ruhiger Phase versucht.
+      if (cfg.zoneAuto !== false && stable === 3 && conf >= 0.5 && !S.live.frozen) {
+        let v = null; try { v = ZW.findZone(id.data, W, H, cfg.L, cfg.W, cfg.takeoff); } catch (e) { v = null; }
+        if (v && v.ok) { toast('Zone erkannt und übernommen.'); return freeze(); }
+        vfail = true;
+      }
+    }
+    if (quad) { cx.beginPath(); quad.forEach((p, i) => (i ? cx.lineTo(p[0], p[1]) : cx.moveTo(p[0], p[1]))); cx.closePath(); cx.lineWidth = 3 * px(); cx.strokeStyle = stable >= 2 ? '#3ecf8e' : '#f2c230'; cx.stroke(); }
+    const auto = cfg.zoneAuto !== false;
+    hud([quad ? vfail ? { t: 'Zone gefunden, aber die Linien sind nicht sauber genug. Näher herangehen oder „Zone übernehmen“ und von Hand setzen.', c: 'warn' } : { t: auto ? (stable >= 2 ? 'Zone erkannt: Kamera ruhig halten …' : 'Zone gefunden, wird geprüft …') : 'Zone erkannt', c: 'good' } : { t: 'Zone suchen: Alle vier Ecken der Markierung sollen im Bild sein, etwas Abstand halten', c: 'warn' }]);
     S.live.raf = requestAnimationFrame(loop);
   };
   S.live.raf = requestAnimationFrame(loop);
@@ -730,8 +744,8 @@ async function startLive() {
   const cancel = document.createElement('button'); cancel.className = 'btn ghost'; cancel.type = 'button'; cancel.textContent = 'Abbrechen'; cancel.style.marginTop = '8px'; cancel.style.width = '100%';
   const holder = document.createElement('div'); holder.id = 'liveBtns'; holder.appendChild(btn); holder.appendChild(cancel); stageEl.parentElement.appendChild(holder);
   cancel.onclick = () => { holder.remove(); resetAll(); };
-  btn.onclick = async () => {
-    holder.remove(); cancelAnimationFrame(S.live.raf); g.drawImage(v, 0, 0, W, H); const first = g.getImageData(0, 0, W, H).data;
+  const freeze = async () => {
+    S.live.frozen = true; holder.remove(); cancelAnimationFrame(S.live.raf); g.drawImage(v, 0, 0, W, H); const first = g.getImageData(0, 0, W, H).data;
     const src = { kind: 'live', w: W, h: H, fps: 20, native: 20, count: Infinity, name: 'Live-Kamera', _t: 0, _n: 0, _t0: 0,
       async first() { return first; },
       async frame() { const now = performance.now(); if (this._n === 0) { this._t0 = now; this._w0 = Date.now(); } const target = this._t0 + this._n * 50; if (target > now) await sleep(target - now); this._n++; g.drawImage(v, 0, 0, W, H); const el = (performance.now() - this._t0) / 1000; if (this._n > 10) this.fps = clamp(this._n / el, 6, 30); return g.getImageData(0, 0, W, H).data; },
@@ -739,36 +753,47 @@ async function startLive() {
     $('btnStopLive').onclick = () => { S.stopLive = true; src.count = src._n + 1; };
     await beginCalibration(src);
   };
+  btn.onclick = freeze;
 }
 $('btnLive').onclick = () => startLive();
 
 /* ------------------------------------------------------------------ Zweites Handy (zweite Kamera) */
-const LK = { link: null, inbox: [], bc: null, dlg: null, role: 'main', view: 'main', offerUrl: '', answerUrl: '', msg: '', msgCls: '', wasOpen: false };
+const LK = { link: null, inbox: [], dlg: null, role: 'main', code: '', msg: '', msgCls: '', wasOpen: false };
+const ROOM_KEY = 'zw-room', ROOM_TTL = 12 * 3600e3;
 const peerName = () => (LK.link && LK.link.peer && LK.link.peer.name) || 'Zweites Handy';
 function setLkMsg(t, c) { LK.msg = t || ''; LK.msgCls = c || ''; renderLkDialog(); }
-function newLink() {
+function roomSave(code, role) { try { localStorage.setItem(ROOM_KEY, JSON.stringify({ code, role, t: Date.now() })); } catch (e) { /* ohne Speicher */ } }
+function roomForget() { try { localStorage.removeItem(ROOM_KEY); } catch (e) { /* */ } }
+function roomSaved() { try { const o = JSON.parse(localStorage.getItem(ROOM_KEY) || 'null'); if (o && ZW.relayParse(o.code) && Date.now() - o.t < ROOM_TTL) return o; } catch (e) { /* */ } return null; }
+const BROKER_OK = /^wss:\/\/\S+$|^ws:\/\/(127\.0\.0\.1|localhost)[:/]\S*$/;
+function brokerList() { const b = String(cfg.broker || '').trim(); return BROKER_OK.test(b) ? [b] : null; }
+/* Raum betreten. role: 'main' (hat den Code erzeugt), 'join' (hat Link oder Code bekommen), 'auto' (nach dem Neuladen). */
+async function joinRoom(code, role) {
   if (LK.link) LK.link.close(true);
-  const l = LK.link = new ZW.Link({ stun: cfg.stun !== false }); LK.inbox = []; LK.wasOpen = false; LK.offerUrl = ''; LK.answerUrl = '';
+  const o = { name: ZW.deviceName() }, bl = brokerList(); if (bl) o.brokers = bl;
+  const l = LK.link = new ZW.Relay(o); LK.inbox = []; LK.wasOpen = false; LK.code = code; LK.role = role; LK.msg = ''; LK.msgCls = '';
   l.onState((st, info) => { if (l === LK.link) onLinkState(st, info); });
   l.onMessage(m => { if (l === LK.link) onLinkMsg(m); });
-  return l;
+  roomSave(code, role); linkChip(); renderLkDialog();
+  try { await l.join(code); if (l === LK.link && S.res) linkShare(); }
+  catch (e) { if (l === LK.link) setLkMsg((e && e.message) || 'Die Verbindung ist fehlgeschlagen.', 'bad'); }
 }
 function onLinkState(st, info) {
+  if (info && info.busy && !LK.wasOpen) { LK.msg = 'In diesem Raum sind schon zwei Handys. Bitte am Hauptgerät einen neuen Code erstellen.'; LK.msgCls = 'bad'; }
   if (st === 'open' && !LK.wasOpen) {
     LK.wasOpen = true; LK.msg = ''; LK.msgCls = ''; toast('Zweite Kamera verbunden.');
-    if (LK.role === 'join' && LK.dlg) LK.dlg.close();
+    if (LK.role !== 'main' && LK.dlg) LK.dlg.close();
     if (S.res) linkShare();
   } else if (st === 'lost') toast('Verbindung zur zweiten Kamera unterbrochen.', 5000);
-  else if (st === 'failed') { LK.msg = 'Die Verbindung ist fehlgeschlagen. Beide Handys müssen im selben WLAN sein (kein Gastnetz). Oder in den Einstellungen „Auch über Mobilfunk oder fremde Netze verbinden“ einschalten.'; LK.msgCls = 'bad'; }
+  else if (st === 'waiting' && info && info.gone) { LK.wasOpen = false; toast('Das zweite Handy hat die Verbindung verlassen.', 5000); }
   linkChip(); renderLkDialog(); if (S.stage === 'result') renderPeer();
 }
+const CHIP = { open: ['good', () => peerName() + ' verbunden'], waiting: ['', () => 'Wartet auf zweites Handy'], connecting: ['', () => 'Verbinde …'], lost: ['warn', () => 'Verbindung unterbrochen'], failed: ['bad', () => 'Kein Vermittler erreichbar'] };
 function linkChip() {
-  const c = $('linkChip'), l = LK.link, st = l ? l.state : 'idle', b = $('btnLink');
-  const show = l && (st === 'open' || st === 'lost' || st === 'failed');
-  c.hidden = !show; b.textContent = st === 'open' ? 'Zweite Kamera: ' + peerName() + ' verbunden' : 'Zweites Handy verbinden';
-  if (!show) return;
-  c.className = 'chip linkchip ' + (st === 'open' ? 'good' : st === 'lost' ? 'warn' : 'bad');
-  c.textContent = st === 'open' ? peerName() + ' verbunden' : st === 'lost' ? 'Verbindung unterbrochen' : 'Verbindung fehlgeschlagen';
+  const c = $('linkChip'), l = LK.link, st = l ? l.state : 'idle', b = $('btnLink'), ci = CHIP[st];
+  c.hidden = !ci; b.textContent = st === 'open' ? 'Zweite Kamera: ' + peerName() + ' verbunden' : 'Zweites Handy verbinden';
+  if (!ci) return;
+  c.className = ('chip linkchip ' + ci[0]).trim(); c.textContent = ci[1]();
 }
 /* Daten vom anderen Handy sind nicht vertrauenswürdig: nur erwartete Felder und Typen übernehmen */
 function cleanPeer(m) {
@@ -788,7 +813,7 @@ function onLinkMsg(m) {
 }
 /* eigenes Ergebnis an das andere Handy schicken */
 function linkShare() {
-  const l = LK.link; if (!l || l.state !== 'open' || !S.res) return;
+  const l = LK.link; if (!l || !S.res || !['open', 'waiting', 'lost'].includes(l.state)) return;
   const r = S.res, v = currentValue(), F = r.foul, msg = { k: 'res', id: String(r.wallEnd || Date.now()), wallEnd: r.wallEnd || Date.now(), wallTake: r.wallTake || null, name: ZW.deviceName(), dist: v ? { m: v.dist, u95: v.u95, grade: v.grade } : null, foul: null, img: null };
   if (cfg.foul !== false && F) {
     msg.foul = { state: F.state, margin: F.margin == null ? null : F.margin, u95: F.u95 == null ? null : F.u95, why: F.why || '' };
@@ -845,93 +870,61 @@ function renderPeer() {
 }
 
 /* ----- Verbinden: Dialog */
-const LK_QR = id => '<canvas class="qr" id="' + id + '" role="img" aria-label="QR-Code" hidden></canvas>';
-const LK_URL = (u, c, sh) => '<div class="row" style="align-items:center"><input class="lkurl" id="' + u + '" readonly aria-label="Link"><button type="button" class="btn sm" id="' + c + '">Link kopieren</button><button type="button" class="btn sm" id="' + sh + '" hidden>Teilen</button></div>';
 const LK_HTML = '<h3>Zweites Handy verbinden</h3>'
-  + '<div id="lkMain"><p id="lkBusy" class="muted">Verbindung wird vorbereitet …</p><div id="lkOffer" hidden>'
-  + '<ol class="small"><li>Auf dem zweiten Handy die Kamera-App öffnen und diesen Code scannen. Oder den Link dorthin schicken und öffnen.</li><li>Das zweite Handy zeigt dann einen Antwort-Code. Mit der Kamera-App dieses Geräts scannen oder den Antwort-Link unten einfügen.</li></ol>'
-  + LK_QR('lkQr') + LK_URL('lkUrl', 'lkCopy', 'lkShare')
-  + '<hr><label for="lkAns" class="small" style="font-weight:600">Antwort vom zweiten Handy</label><textarea id="lkAns" rows="3" placeholder="Antwort-Link hier einfügen" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>'
-  + '<div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="lkPaste">Einfügen</button><button type="button" class="btn sm primary" id="lkGo">Verbinden</button></div></div></div>'
-  + '<div id="lkJoin" hidden><p id="lkBusy2" class="muted">Verbindung wird vorbereitet …</p><div id="lkAnswer" hidden>'
-  + '<ol class="small"><li>Auf dem Hauptgerät diesen Antwort-Code mit der Kamera-App scannen. Oder den Link dorthin schicken und öffnen.</li><li>Danach verbinden sich beide Handys von selbst. Dieses Fenster bleibt offen.</li></ol>'
-  + LK_QR('lkQr2') + LK_URL('lkUrl2', 'lkCopy2', 'lkShare2') + '</div></div>'
-  + '<div id="lkRecv" hidden><div id="lkRecvUrl" hidden><p class="small">Antwort-Link zum Einfügen im Fenster des Hauptgeräts:</p>' + LK_URL('lkUrl3', 'lkCopy3', 'lkShare3') + '</div></div>'
-  + '<div id="lkDone" hidden><p><b id="lkWho"></b> ist verbunden. Beide Handys tauschen jetzt ihre Ergebnisse aus.</p>'
+  + '<div id="lkRoom"><p class="small" id="lkHow"></p>'
+  + '<div class="lkcode" id="lkCode" aria-live="polite"></div>'
+  + '<canvas class="qr" id="lkQr" role="img" aria-label="QR-Code zum Verbinden" hidden></canvas>'
+  + '<div class="row" style="align-items:center"><input class="lkurl" id="lkUrl" readonly aria-label="Link zum Verbinden"><button type="button" class="btn sm" id="lkCopy">Link kopieren</button><button type="button" class="btn sm" id="lkShare" hidden>Teilen</button></div>'
+  + '<p id="lkStat" class="small muted" style="margin:10px 0 0"></p>'
+  + '<details id="lkJoinBox" style="margin-top:12px"><summary class="small" style="cursor:pointer;font-weight:600">Ich habe schon einen Code</summary>'
+  + '<div class="row" style="margin-top:8px;align-items:center"><input class="lkurl" id="lkIn" aria-label="Code vom anderen Handy" placeholder="XXXX-XXXX" maxlength="60" autocomplete="off" autocapitalize="characters" spellcheck="false"><button type="button" class="btn sm primary" id="lkJoin">Beitreten</button></div></details>'
+  + '<div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="lkNew">Neuen Code erstellen</button></div></div>'
+  + '<div id="lkDone" hidden><p><b id="lkWho"></b> ist verbunden. Beide Handys tauschen jetzt ihre Ergebnisse aus. Es geht kein Video über den Vermittler, nur kleine Ergebnisse, und alles ist mit dem Code verschlüsselt.</p>'
   + '<p class="small" style="font-weight:600;margin-bottom:4px">So steht die zweite Kamera gut</p><ul class="small" style="margin:0 0 10px;padding-left:20px;display:grid;gap:4px"><li>Quer zur Sprungrichtung, in etwa auf Höhe der Absprunglinie und der Zone, am besten auf der anderen Seite der Bahn als das erste Handy.</li><li>Fest montiert (Stativ, Klammer), nicht von Hand gehalten.</li><li>Auf jedem Handy die Zone eigens markieren und „Absprunglinie liegt links/rechts“ passend zum eigenen Bild wählen.</li><li>Auf beiden Handys die Live-Kamera starten, bevor der Springer losläuft. Beide Handys im Vordergrund lassen.</li></ul>'
   + '<div class="row"><button type="button" class="btn sm" id="lkHang">Verbindung trennen</button></div></div>'
   + '<p id="lkMsg" class="small lkmsg" role="status"></p>'
   + '<div class="row" style="justify-content:flex-end;margin-top:6px"><button type="button" class="btn" id="lkClose">Schließen</button></div>';
-function openLinkDialog(view) {
-  if (view) LK.view = view;
+function openLinkDialog() {
   const root = $('modalRoot'); root.innerHTML = '';
   const m = document.createElement('div'), box = document.createElement('div'); m.className = 'modal';
   box.className = 'box linkbox'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', 'Zweites Handy verbinden'); box.innerHTML = LK_HTML; m.appendChild(box); root.appendChild(m);
   const onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); dlg.close(); } };
   const dlg = LK.dlg = { box, close() { document.removeEventListener('keydown', onKey, true); if (m.parentNode === root) root.innerHTML = ''; if (LK.dlg === dlg) LK.dlg = null; } };
   document.addEventListener('keydown', onKey, true); m.addEventListener('click', ev => { if (ev.target === m) dlg.close(); });
-  const q = id => box.querySelector('#' + id), shareOk = typeof navigator.share === 'function';
-  [['lkUrl', 'lkCopy', 'lkShare'], ['lkUrl2', 'lkCopy2', 'lkShare2'], ['lkUrl3', 'lkCopy3', 'lkShare3']].forEach(([u, c, sh]) => {
-    q(c).onclick = async () => { const el = q(u); try { await navigator.clipboard.writeText(el.value); toast('Link kopiert.'); } catch (e) { el.focus(); el.select(); toast('Link markiert. Jetzt kopieren.'); } };
-    q(sh).hidden = !shareOk; q(sh).onclick = () => { navigator.share({ title: 'Zonenweitsprung AI', text: 'Zweite Kamera verbinden', url: q(u).value }).catch(() => { }); };
-  });
-  q('lkPaste').onclick = async () => { try { q('lkAns').value = await navigator.clipboard.readText(); q('lkAns').dispatchEvent(new Event('input')); } catch (e) { setLkMsg('Einfügen ist hier nicht erlaubt. Das Feld lange antippen und „Einfügen“ wählen.', 'bad'); } };
-  q('lkGo').onclick = () => submitAnswer(q('lkAns').value);
-  q('lkAns').addEventListener('input', () => { if (ZW.linkParse(q('lkAns').value)) submitAnswer(q('lkAns').value); });
-  q('lkHang').onclick = () => { if (LK.link) LK.link.close(); LK.inbox = []; linkChip(); renderPeer(); dlg.close(); toast('Verbindung getrennt.'); };
+  const q = id => box.querySelector('#' + id);
+  q('lkCopy').onclick = async () => { const el = q('lkUrl'); try { await navigator.clipboard.writeText(el.value); toast('Link kopiert.'); } catch (e) { el.focus(); el.select(); toast('Link markiert. Jetzt kopieren.'); } };
+  q('lkShare').hidden = typeof navigator.share !== 'function'; q('lkShare').onclick = () => { navigator.share({ title: 'Zonenweitsprung AI', text: 'Zweite Kamera verbinden (Code ' + ZW.relayFormat(LK.code) + ')', url: q('lkUrl').value }).catch(() => { }); };
+  const go = () => { const c = ZW.relayParse(q('lkIn').value); if (!c) return setLkMsg('Der Code hat 8 Zeichen, zum Beispiel KC9Z-BC9D. Er enthält keine 0, O, 1, I oder L.', 'bad'); joinRoom(c, 'join'); };
+  q('lkJoin').onclick = go; q('lkIn').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); go(); } });
+  q('lkIn').addEventListener('input', () => { if (ZW.relayParse(q('lkIn').value) && /[#=]/.test(q('lkIn').value)) go(); });
+  q('lkNew').onclick = () => joinRoom(ZW.relayNewCode(), 'main');
+  q('lkHang').onclick = () => { if (LK.link) LK.link.close(); roomForget(); LK.inbox = []; LK.code = ''; linkChip(); renderPeer(); dlg.close(); toast('Verbindung getrennt.'); };
   q('lkClose').onclick = () => dlg.close();
   renderLkDialog();
 }
 function renderLkDialog() {
-  const d = LK.dlg; if (!d) return; const q = id => d.box.querySelector('#' + id), l = LK.link, st = l ? l.state : 'idle', view = st === 'open' ? 'done' : LK.view;
-  ['Main', 'Join', 'Done', 'Recv'].forEach(n => { q('lk' + n).hidden = n.toLowerCase() !== view; });
-  const showQr = (urlId, qrId, url) => { if (q(urlId).value === url) return; q(urlId).value = url; const c = q(qrId); if (!c) return; try { ZW.qrDraw(c, url, { ecl: 'L', px: 7 }); c.hidden = false; } catch (e) { c.hidden = true; } };
-  q('lkBusy').hidden = !!LK.offerUrl; q('lkOffer').hidden = !LK.offerUrl; if (LK.offerUrl) showQr('lkUrl', 'lkQr', LK.offerUrl);
-  q('lkBusy2').hidden = !!LK.answerUrl; q('lkAnswer').hidden = !LK.answerUrl; if (LK.answerUrl) showQr('lkUrl2', 'lkQr2', LK.answerUrl);
-  q('lkRecvUrl').hidden = !(view === 'recv' && LK.answerUrl); if (LK.answerUrl) q('lkUrl3').value = LK.answerUrl;
-  q('lkWho').textContent = peerName(); const m = q('lkMsg'); m.textContent = LK.msg; m.className = 'small lkmsg ' + (LK.msgCls || '');
-}
-async function startMain() {
-  const l = newLink(); LK.role = 'main'; LK.view = 'main'; setLkMsg('', '');
-  try { const code = await l.createOffer(); if (l !== LK.link) return; LK.offerUrl = ZW.linkOfferUrl(code); listenAnswers(); setLkMsg('Warte auf die Antwort des zweiten Handys …', ''); }
-  catch (e) { setLkMsg(e.message || 'Die Verbindung konnte nicht vorbereitet werden.', 'bad'); }
-}
-async function submitAnswer(text) {
-  const l = LK.link, p = ZW.linkParse(text); if (l && (l.state === 'connecting' || l.state === 'open')) return; if (!l || l.state !== 'waiting') { setLkMsg('Es wartet gerade keine Verbindung auf eine Antwort. Bitte „Zweites Handy verbinden“ neu starten.', 'bad'); return; }
-  if (!p || p.kind !== 'answer') { setLkMsg('Das ist kein Antwort-Link. Er enthält „#za=“.', 'bad'); return; }
-  try { setLkMsg('Verbindung wird aufgebaut …', ''); await l.acceptAnswer(p.code); } catch (e) { setLkMsg(e.message || 'Die Antwort passt nicht.', 'bad'); }
-}
-/* Der Antwort-Link kann auch in einem neuen Tab desselben Browsers geöffnet werden. Dieser reicht die Antwort an den wartenden Tab weiter. */
-function listenAnswers() {
-  if (LK.bc) return; try { LK.bc = new BroadcastChannel('zw-link'); } catch (e) { return; }
-  LK.bc.onmessage = async ev => {
-    const d = ev.data; if (!d || d.k !== 'answer') return; const l = LK.link;
-    if (!l || l.state !== 'waiting' || LK.role !== 'main') return;
-    try { await l.acceptAnswer(d.code); LK.bc.postMessage({ k: 'ack', ok: true }); setLkMsg('Verbindung wird aufgebaut …', ''); } catch (e) { LK.bc.postMessage({ k: 'ack', ok: false, err: e.message }); setLkMsg(e.message, 'bad'); }
-  };
-}
-async function startJoin(code) {
-  const l = newLink(); LK.role = 'join'; openLinkDialog('join'); setLkMsg('', '');
-  try { const a = await l.acceptOffer(code); if (l !== LK.link) return; LK.answerUrl = ZW.linkAnswerUrl(a); setLkMsg('Jetzt den Antwort-Code am Hauptgerät scannen. Dort verbindet sich alles von selbst.', ''); }
-  catch (e) { setLkMsg((e && e.message) || 'Der Code ist ungültig.', 'bad'); }
-}
-function receiveAnswer(code) {
-  LK.role = 'recv'; LK.answerUrl = ZW.linkAnswerUrl(code); openLinkDialog('recv'); setLkMsg('Antwort wird an das Hauptgerät übergeben …', '');
-  let bc = null; try { bc = new BroadcastChannel('zw-link'); } catch (e) { /* */ }
-  if (!bc) { setLkMsg('Dieser Browser kann die Antwort nicht an ein anderes Fenster übergeben. Kopiere den Link und füge ihn im Fenster des Hauptgeräts ein.', 'bad'); return; }
-  let done = false; const send = () => bc.postMessage({ k: 'answer', code });
-  bc.onmessage = ev => { const d = ev.data; if (!d || d.k !== 'ack' || done) return; done = true; if (d.ok) { setLkMsg('Übergeben. Die Verbindung wird aufgebaut. Du kannst dieses Fenster schließen.', 'good'); setTimeout(() => { try { window.close(); } catch (e) { /* */ } }, 1500); } else setLkMsg((d.err || 'Die Antwort wurde nicht angenommen.') + ' Kopiere den Link und füge ihn im Fenster des Hauptgeräts ein.', 'bad'); };
-  send(); setTimeout(() => { if (!done) send(); }, 700);
-  setTimeout(() => { if (!done) setLkMsg('Auf diesem Gerät wartet keine Verbindung auf eine Antwort. Öffne diesen Link im selben Browser, in dem „Zweites Handy verbinden“ läuft. Oder kopiere den Link und füge ihn dort im Feld „Antwort“ ein.', 'bad'); }, 1900);
+  const d = LK.dlg; if (!d) return; const q = id => d.box.querySelector('#' + id), l = LK.link, st = l ? l.state : 'idle', done = st === 'open';
+  q('lkRoom').hidden = done; q('lkDone').hidden = !done; q('lkWho').textContent = peerName();
+  if (LK.code) {
+    q('lkCode').textContent = ZW.relayFormat(LK.code); const url = ZW.relayUrl(LK.code), main = LK.role === 'main';
+    if (q('lkUrl').value !== url) { q('lkUrl').value = url; try { ZW.qrDraw(q('lkQr'), url, { ecl: 'L', px: 7 }); q('lkQr').dataset.ok = '1'; } catch (e) { q('lkQr').dataset.ok = ''; } }
+    q('lkQr').hidden = !q('lkQr').dataset.ok || !main;
+    q('lkHow').textContent = main ? 'Auf dem zweiten Handy diese Seite öffnen und den QR-Code scannen oder den Code eintippen. Oder den Link dorthin schicken. Das geht in jedem Netz, auch mit Mobilfunk.' : 'Dieses Handy ist dem Raum beigetreten. Sobald das Hauptgerät da ist, verbinden sich beide von selbst.';
+    q('lkStat').textContent = { connecting: 'Verbinde mit dem Vermittler …', waiting: main ? 'Warte auf das zweite Handy …' : 'Warte auf das Hauptgerät …', lost: 'Verbindung unterbrochen. Neuer Versuch läuft …', failed: 'Keine Verbindung zum Vermittler.' }[st] || '';
+  } else { q('lkCode').textContent = ''; q('lkHow').textContent = 'Code wird erstellt …'; q('lkStat').textContent = ''; q('lkQr').hidden = true; q('lkUrl').value = ''; }
+  const m = q('lkMsg'); m.textContent = LK.msg; m.className = 'small lkmsg ' + (LK.msgCls || '');
 }
 function handleLinkHash() {
-  const p = ZW.linkParse(location.hash); if (!p) return;
-  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* */ }
-  if (p.kind === 'offer') startJoin(p.code); else receiveAnswer(p.code);
+  const h = location.hash || '', strip = () => { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* */ } };
+  if (/zr=/.test(h)) { const c = ZW.relayParse(h); strip(); openLinkDialog(); if (c) joinRoom(c, 'join'); else setLkMsg('Dieser Link enthält keinen gültigen Code. Bitte am Hauptgerät einen neuen erstellen.', 'bad'); return; }
+  if (ZW.linkParse(h)) { strip(); toast('Dieser Link gehört zur alten Verbindungsart. Bitte am Hauptgerät „Zweites Handy verbinden“ neu starten.', 8000); return; }
+  const s = roomSaved(); if (s) joinRoom(s.code, s.role === 'join' ? 'join' : s.role === 'main' ? 'main' : 'auto');
 }
-$('btnLink').onclick = () => { const l = LK.link; if (l && l.state === 'open') return openLinkDialog('done'); openLinkDialog('main'); startMain(); };
-$('linkChip').onclick = () => openLinkDialog(LK.link && LK.link.state === 'open' ? 'done' : LK.view);
-$('cfgStun').addEventListener('change', () => { cfg.stun = $('cfgStun').checked; persist(); });
+$('btnLink').onclick = () => { const l = LK.link, st = l ? l.state : 'idle'; openLinkDialog(); if (!l || st === 'idle' || st === 'closed') joinRoom(ZW.relayNewCode(), 'main'); else if (st === 'failed') joinRoom(LK.code, LK.role); };
+$('linkChip').onclick = () => { const l = LK.link; openLinkDialog(); if (l && l.state === 'failed') joinRoom(LK.code, LK.role); };
+$('cfgZoneAuto').addEventListener('change', () => { cfg.zoneAuto = $('cfgZoneAuto').checked; persist(); });
+$('cfgBroker').addEventListener('change', () => { const v = $('cfgBroker').value.trim(); if (v && !BROKER_OK.test(v)) { toast('Die Adresse muss mit wss:// beginnen.'); $('cfgBroker').value = cfg.broker || ''; return; } cfg.broker = v; persist(); toast(v ? 'Eigener Vermittler gespeichert. Gilt ab der nächsten Verbindung.' : 'Standard-Vermittler.'); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && LK.link && LK.link.poke) LK.link.poke(); });
 
 /* ------------------------------------------------------------------ Testlauf auf dem Gerät */
 $('btnSelf').onclick = async () => {

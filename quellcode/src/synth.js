@@ -39,7 +39,7 @@ class SynthScene {
     const S = this.S = Object.assign({
       w: 640, h: 360, fps: 30, seed: 1, camName: 'side', cam: null, sand: SANDS.hell,
       rectL: 4.0, rectW: 1.0, rectY0: -0.5, tape: [240, 240, 235],
-      sun: [0.5, -0.7], shadowStrength: 0.38, imprintContrast: 0.16,
+      sun: [0.5, -0.7], shadowStrength: 0.38, shadowTint: null, stayX: 5.4, imprintContrast: 0.16,
       noise: 2.2, blur: 0.5, shutter: 1 / 500, lightDrift: 0.02, shiftPx: [0, 0], shakePx: 0,
       leadSec: 1.2, tailSec: 4.2, post: 'stand', spray: false,
       vx: 5.2, vz: 2.5, plant: false, takeoffX: -0.2, laneY: 0.0, shirt: [205, 45, 45], shorts: [35, 45, 115], extraRefs: 0, skid: 0.08
@@ -161,7 +161,8 @@ class SynthScene {
     }
     // Schritte beim Weggehen (liegen jenseits der Landung)
     P.plants = [];
-    for (let k = 0; k < 14; k++) {
+    const nPl = S.post === 'stay' ? Math.max(2, Math.floor((S.stayX - P.xs) / 0.6)) : 14; P.stayXe = P.xs + 0.6 * nPl;
+    for (let k = 0; k < nPl; k++) {
       const tp = P.tL + P.walkStart + 0.2 + 0.5 * k, xp = P.xs + 0.6 * (k + 1), fi = k % 2;
       P.plants.push({ t: tp, x: xp, f: fi, y: P.feet[fi].y });
       P.imprints.push({ t: tp, x0: xp - 0.05, y0: P.feet[fi].y, len: 0.30, wid: 0.11, depth: 0.6 });
@@ -233,7 +234,7 @@ class SynthScene {
         cz = tl < 0.3 ? 0.58 - 0.13 * Math.sin(Math.PI * tl / 0.3) : 0.58 + 0.35 * ss((tl - 0.3) / 0.7);
         lean = lerp(0.55, 0.05, ss((tl - 0.1) / 0.8)); armMode = tl < 0.5 ? 'land' : 'down';
       }
-      if (tl > W) cx = P.xs + 1.2 * (tl - W);
+      if (tl > W) cx = S.post === 'stay' ? Math.min(P.xs + 1.2 * (tl - W), P.stayXe) : P.xs + 1.2 * (tl - W);
       com = [cx, S.laneY, cz];
     }
     return { com, feet, lean, armMode, J, t };
@@ -349,7 +350,7 @@ class SynthScene {
         const t = L2 > 1e-9 ? clamp((px * vx + py * vy) / L2, 0, 1) : 0, d = Math.hypot(px - t * vx, py - t * vy);
         const v = clamp((c.r + 0.02 - d) / 0.04, 0, 1); if (v > cov) cov = v;
       }
-      if (cov > 0) { const f = 1 - st * cov; fr[o * 3] *= f; fr[o * 3 + 1] *= f; fr[o * 3 + 2] *= f * 1.01; }
+      if (cov > 0) { const k = st * cov, tn = S.shadowTint; if (tn) { fr[o * 3] *= 1 - k * tn[0]; fr[o * 3 + 1] *= 1 - k * tn[1]; fr[o * 3 + 2] *= 1 - k * tn[2]; } else { const f = 1 - k; fr[o * 3] *= f; fr[o * 3 + 1] *= f; fr[o * 3 + 2] *= f * 1.01; } }
     }
   }
   frame(k) {

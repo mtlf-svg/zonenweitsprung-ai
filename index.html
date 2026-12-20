@@ -314,7 +314,7 @@ td.num, th.num { text-align: right; } td .fl { margin-top: 4px; }
 .qr { display: block; width: min(100%, 250px); height: auto; margin: 6px auto 10px; border-radius: 8px; background: #fff; image-rendering: pixelated; }
 .linkbox .lkurl { flex: 1 1 140px; min-width: 0; height: 40px; border-radius: 10px; border: 1.5px solid var(--line); background: var(--surface); padding: 0 10px; font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--ink); }
 .linkbox textarea { min-height: 70px; } .linkbox hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
-.linkbox .lkmsg { min-height: 20px; margin-top: 10px; } .linkbox .lkmsg.bad { color: var(--bad); } .linkbox .lkmsg.good { color: var(--good); }
+.linkbox .lkcode { font: 700 28px/1.2 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .12em; text-align: center; margin: 4px 0 8px; user-select: all; } .linkbox .lkmsg { min-height: 20px; margin-top: 10px; } .linkbox .lkmsg.bad { color: var(--bad); } .linkbox .lkmsg.good { color: var(--good); }
 [hidden] { display: none !important; }
 </style>
 
@@ -628,9 +628,12 @@ a{color:var(--accent)}
           <h3>Video-Fenster</h3>
           <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgPip" checked> Video beim Messen in einem schwebenden Fenster zeigen</label>
           <p class="small muted" style="margin:8px 0 0">Das Fenster lässt sich verschieben und in der Größe ändern. Wo der Browser es erlaubt, kann es als eigenes Fenster neben anderen Apps laufen. Bei der Live-Aufnahme bleibt der Bildschirm an.</p>
+          <h3>Zone</h3>
+          <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgZoneAuto" checked> Zone bei der Live-Kamera automatisch übernehmen</label>
+          <p class="small muted" style="margin:8px 0 0">Die App sucht die Zone im Kamerabild. Hält man das Handy einen Moment ruhig, übernimmt sie die gefundene Zone und rastet die Ecken an den Linien ein. Danach lässt sich alles von Hand korrigieren. Ausgeschaltet bleibt es beim Knopf „Zone übernehmen“.</p>
           <h3>Zweites Handy</h3>
-          <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgStun" checked> Auch über Mobilfunk oder fremde Netze verbinden</label>
-          <p class="small muted" style="margin:8px 0 0">Beim Verbinden fragt der Browser einen öffentlichen Auskunftsdienst (STUN von Google) nach seiner Netzadresse. Ohne diese Option klappt die Verbindung nur im selben WLAN. Videos und Bilder gehen nie über einen Server, nur die Ergebnisse laufen direkt von Handy zu Handy.</p>
+          <div class="field" style="max-width:420px"><label for="cfgBroker">Eigener Vermittler (optional)</label><input id="cfgBroker" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="wss://mein-server.de:8084/mqtt"></div>
+          <p class="small muted" style="margin:8px 0 0">Beide Handys finden sich über einen Vermittler im Internet, mit Code oder QR-Code, in jedem Netz. Darüber laufen nur kleine Ergebnisse und ein Foto vom Absprung, kein Video, und alles ist mit dem Code verschlüsselt. Standardmäßig nutzt die App öffentliche, kostenlose MQTT-Vermittler. Sperrt dein Netz sie, trage hier einen eigenen ein. Beide Handys brauchen denselben Eintrag.</p>
           <h3>Übertreten</h3>
           <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgFoul" checked> Übertreten beim Absprung prüfen</label>
           <div class="field" style="width:200px;margin-top:8px"><label for="cfgZone">Absprungzone, Tiefe (cm)</label><input id="cfgZone" type="text" inputmode="decimal" autocomplete="off" value="0"></div>
@@ -1120,7 +1123,7 @@ function detectEvents(tr, fps, personH) {
 /* -------------------------------------------------------------- Abdruck-Suche */
 function findImprint(p) {
   const res = p.res, nx = Math.ceil((p.x1 - p.x0) / res), ny = Math.ceil((p.y1 - p.y0) / res), n = nx * ny;
-  const L = new Float32Array(n), valid = new Uint8Array(n); let occl = 0, nOut = 0, shadowSuppressed = 0;
+  const L = new Float32Array(n), valid = new Uint8Array(n), Uc = p.Ud ? new Float32Array(n) : null; let occl = 0, nOut = 0, shadowSuppressed = 0;
   const Hi = p.Hi, w = p.w, h = p.h, dx = p.shift[0], dy = p.shift[1];
   for (let j = 0; j < ny; j++) {
     const Y = p.y0 + (j + 0.5) * res;
@@ -1133,6 +1136,7 @@ function findImprint(p) {
       const o = j * nx + i;
       if (p.excl && p.excl[((qy | 0) >> 1) * p.exW + ((qx | 0) >> 1)]) { occl++; continue; }
       L[o] = Math.log(bilin(p.Ya, w, h, qx, qy) + 10) - Math.log(bilin(p.Yb, w, h, px, py) + 10);
+      if (Uc) Uc[o] = bilin(p.Ud, w, h, qx, qy);
       // Bewegte Schatten verändern sich zwischen freien Nachher-Frames;
       // ein echter Sandabdruck bleibt im registrierten Bodenbereich dagegen stabil.
       if (p.temporal && L[o] < -0.015 && bilin(p.temporal, w, h, qx, qy) > (p.shadowMotionThr || 14)) {
@@ -1175,24 +1179,26 @@ function findImprint(p) {
     comps.push({ id: c, cells: cc.area[c], areaCm2: area, ix0: cc.x0[c], ix1: cc.x1[c], iy0: cc.y0[c], iy1: cc.y1[c],
       cx: p.x0 + (cc.sx[c] / cc.area[c] + 0.5) * res, cy: p.y0 + (cc.sy[c] / cc.area[c] + 0.5) * res });
   }
-  // Form-Plausibilitätsprüfung: Ein Fußabdruck ist ein begrenzter, kompakter
-  // Bodenkontakt. Große, flächige oder extrem langgezogene Schattenkanten
-  // werden nicht als Abdruck-Kandidat weiterverarbeitet.
+  // Form-Plausibilitätsprüfung (aus deinen GitHub-Änderungen übernommen): Ein Fußabdruck ist ein begrenzter, kompakter
+  // Bodenkontakt. Große, flächige oder extrem langgezogene Flächen (Schattenkanten) werden als "ungewöhnlich geformt" markiert.
+  // finish() lässt sie weg, solange ein normal geformter Kandidat zu den Füßen aus dem Video passt. Sonst bleiben sie im Rennen
+  // (z. B. großer Abdruck einer Sitzlandung), damit die echte Landung nicht verloren geht.
   let shadowShapeSuppressed = 0;
-  for (let k = comps.length - 1; k >= 0; k--) {
+  if (!p.noShapeFilter) for (let k = comps.length - 1; k >= 0; k--) {
     const c = comps[k];
     const spanX = (c.ix1 - c.ix0 + 1) * res * 100;
     const spanY = (c.iy1 - c.iy0 + 1) * res * 100;
     const longSide = Math.max(spanX, spanY), shortSide = Math.max(1, Math.min(spanX, spanY));
     const aspect = longSide / shortSide;
     const footprintLike = c.areaCm2 <= 700 && longSide <= 65 && shortSide >= 3 && aspect <= 5.5;
-    if (!footprintLike) { comps.splice(k, 1); shadowShapeSuppressed++; }
+    if (!footprintLike) { c.shapeOdd = true; shadowShapeSuppressed++; }
   }
   for (const c of comps) {
-    const cols = new Int32Array(nx); let sumD = 0;
+    const cols = new Int32Array(nx); let sumD = 0, sumU = 0, sumL = 0;
     for (let j = c.iy0; j <= c.iy1; j++) for (let i = c.ix0; i <= c.ix1; i++) {
-      const o = j * nx + i; if (cc.labels[o] === c.id) { cols[i]++; sumD += D[o]; }
+      const o = j * nx + i; if (cc.labels[o] === c.id) { cols[i]++; sumD += D[o]; sumL += L[o]; if (Uc) sumU += Uc[o]; }
     }
+    c.uMean = Uc ? sumU / c.cells : 0; c.lMean = sumL / c.cells;
     let acc = 0, ic = c.ix0; const lim = Math.max(1, 0.015 * c.cells);
     for (let i = c.ix0; i <= c.ix1; i++) { acc += cols[i]; if (acc >= lim) { ic = i; break; } }
     c.minX = p.x0 + ic * res; c.maxX = p.x0 + (c.ix1 + 1) * res;
@@ -1203,6 +1209,15 @@ function findImprint(p) {
     c.yAtMin = p.y0 + ((sn ? sy / sn : (c.iy0 + c.iy1) / 2) + 0.5) * res;
     c.snr = (sumD / c.cells) / Math.max(sigma, 1e-4);
     c.contrast = sumD / c.cells;
+  }
+  /* Schattenflächen: sehr große, stark abgedunkelte Flächen, auffallend dunkler als die übrigen Flächen, oder bläulich abgedunkelte Flächen
+     (Schatten im Himmelslicht wird bläulicher, ein Sandabdruck dagegen nie). Ein Abdruck wird nur bei Flächen ab Fußgröße so bewertet. */
+  for (const c of comps) {
+    const others = comps.filter(o => o !== c && o.areaCm2 < 1500).map(o => o.contrast).sort((a, b) => a - b), medO = others.length ? others[others.length >> 1] : 0;
+    const big = c.areaCm2 > 2200 && c.contrast > 0.22 && c.lMean < 0;
+    const dark = c.areaCm2 > 600 && c.contrast > 0.30 && c.lMean < 0 && medO > 0 && c.contrast > 2 * medO;
+    const blue = Uc && c.areaCm2 > 600 && c.contrast > 0.18 && c.lMean < -0.15 && c.uMean > 0.07;
+    c.shadowLike = !!(big || dark || blue); c.shadowWhy = big ? 'gross' : dark ? 'dunkel' : blue ? 'blau' : '';
   }
   return { ok: true, nx, ny, x0: p.x0, y0: p.y0, res, mask, labels: cc.labels, comps, sigma, thr, validFrac: vals.length * 4 / n, occludedCells: occl, outCells: nOut, nCells: n, shadowSuppressed, shadowShapeSuppressed };
 }
@@ -1521,7 +1536,7 @@ class Analyzer {
     if (moving >= 2) this.notes.push({ level: 'warn', text: 'Im Referenzbild (Anfang der Aufnahme) war schon Bewegung. Aufnahme mit leerer Grube beginnen.' });
     this.bgY = this._lumaFull(bg, new Float32Array(N));
     this.bgBuf = null;
-    this._adjustCal();
+    this._adjustCal(); this._groundMask(); if (this.o.noTintShadow) this.gOK = null;
     this.ready = true;
   }
   _adjustCal() {
@@ -1538,27 +1553,87 @@ class Analyzer {
     if (s.n === 0) this.notes.push({ level: 'info', text: 'Kamera-Verschiebung gegenüber der Kalibrierung konnte nicht geprüft werden (keine Referenzpunkte sichtbar).' });
     else if (Math.hypot(s.dx, s.dy) > 3) this.notes.push({ level: 'warn', text: 'Die Kamera hat sich seit der Kalibrierung um ca. ' + Math.hypot(s.dx, s.dy).toFixed(0) + ' Pixel bewegt. Es wurde korrigiert; bei großer Verschiebung bitte neu kalibrieren.' });
   }
+  /* Bildpunkte, die auf dem Boden rund um Spur und Grube liegen (Rückprojektion auf die Bodenebene). Nur dort kann ein Schatten liegen:
+     Körperteile über etwa 0,5 m Höhe landen bei der Rückprojektion weit außerhalb der Spur und gelten nie als Schatten. */
+  _groundMask() {
+    const cal = this.cal, tw = this.tw, th = this.th, H = cal.H, g = this.gOK = new Uint8Array(tw * th);
+    const xs = cal.worldPts.map(p => p[0]), ys = cal.worldPts.map(p => p[1]);
+    const X0 = Math.min(...xs) - 6, X1 = Math.max(...xs) + 6, Y0 = Math.min(...ys) - 2.6, Y1 = Math.max(...ys) + 2.6;
+    const c = applyH(H, cal.imgPts.reduce((a, p) => a + p[0], 0) / 4, cal.imgPts.reduce((a, p) => a + p[1], 0) / 4);
+    const wc = H[6] * (cal.imgPts.reduce((a, p) => a + p[0], 0) / 4) + H[7] * (cal.imgPts.reduce((a, p) => a + p[1], 0) / 4) + H[8];
+    for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) {
+      const px = 2 * x + 1, py = 2 * y + 1, w = H[6] * px + H[7] * py + H[8];
+      if (w * wc <= 0 || Math.abs(w) < 1e-9) continue;
+      const X = (H[0] * px + H[1] * py + H[2]) / w, Y = (H[3] * px + H[4] * py + H[5]) / w;
+      if (X >= X0 && X <= X1 && Y >= Y0 && Y <= Y1) g[y * tw + x] = 1;
+    }
+  }
   _fg(F, mask, noMorph) {
     const bg = this.bgF, tw = this.tw, th = this.th, t = tw * th;
     const ratios = [];
     for (let y = 3; y < th; y += 7) for (let x = 3; x < tw; x += 7) { const o = y * tw + x; if (bg.Y[o] > 30) ratios.push(F.Y[o] / bg.Y[o]); }
     const g = clamp(ratios.length ? median(ratios) : 1, 0.6, 1.6), ig = 1 / g;
     const tY = this.thrY, tC = this.thrC;
+    if (!this._tc) { this._tc = new Uint8Array(t); this._tv = new Float32Array(t); }
+    const tc = this._tc, tv = this._tv, hist = new Int32Array(40); let nCand = 0; tc.fill(0);
     for (let o = 0; o < t; o++) {
       const by = bg.Y[o], dY = F.Y[o] * ig - by;
       const dCr = F.Cr[o] * ig - bg.Cr[o], dCb = F.Cb[o] * ig - bg.Cb[o];
       const dC = Math.sqrt(dCr * dCr + dCb * dCb);
       let fg = Math.abs(dY) > tY || dC > tC;
       if (fg && dY < 0) {
-        // Schatten: dunkler, aber gleiche Farbart (normiert auf Helligkeit)
+        // Schatten: dunkler, aber gleiche Farbart (normiert auf Helligkeit). Die erlaubte Farbverschiebung wächst mit der Abdunkelung
+        // (bei kräftigen Farben, z. B. roter Anlauf, ändert sich die Farbe in absoluten Werten stärker).
         const ratio = (F.Y[o] * ig) / Math.max(by, 1);
         if (ratio > 0.3 && ratio < 0.97) {
-          const yy = Math.max(F.Y[o] * ig, 1);
+          const yy = Math.max(F.Y[o] * ig, 1), bc = Math.hypot(bg.Cr[o], bg.Cb[o]);
           const cn = Math.hypot(F.Cr[o] * ig / yy - bg.Cr[o] / Math.max(by, 1), F.Cb[o] * ig / yy - bg.Cb[o] / Math.max(by, 1));
-          if (cn < 0.07 && dC < tC * 2.2) fg = false;
+          if (cn < 0.07 && dC < tC * 2.2 + 1.15 * (1 - ratio) * bc) fg = false;
+          else if (ratio < 0.9 && this.gOK && this.gOK[o]) {
+            // Schatten im Himmelslicht wird bläulicher (Farbton verschiebt sich zu Blau, nie zu Rot). Nur auf dem Boden, und nur dann,
+            // wenn die Kandidaten dieses Bildes einen gemeinsamen Farbton haben (siehe unten); graue Kleidung hat keinen.
+            const Rb = by + bg.Cr[o], Bb = by + bg.Cb[o], Gb = (by - 0.299 * Rb - 0.114 * Bb) / 0.587;
+            const Rf = F.Y[o] * ig + F.Cr[o] * ig, Bf = F.Y[o] * ig + F.Cb[o] * ig, Gf = (F.Y[o] * ig - 0.299 * Rf - 0.114 * Bf) / 0.587;
+            if (Rb > 25 && Gb > 25 && Bb > 25 && Rf > 6 && Gf > 6 && Bf > 6) {
+              const rR = Rf / Rb, rG = Gf / Gb, rB = Bf / Bb;
+              if (rR < 1.03 && rG < 1.03 && rB < 1.05) {
+                const u = Math.log(rB / rR), v = Math.log(rG / rR);
+                if (u > -0.05 && u < 0.9 * (1 - ratio) + 0.05 && v > -0.06 && v < u + 0.05) {
+                  const cv = u / (1 - ratio), bi = clamp(Math.floor((cv + 0.2) / 0.04), 0, 39);
+                  tc[o] = 1; tv[o] = cv; hist[bi]++; nCand++;
+                }
+              }
+            }
+          }
         }
       }
       mask[o] = fg ? 1 : 0;
+    }
+    // Bläulicher Schatten nur anerkennen, wenn die Kandidaten dieses Bildes einen gemeinsamen Farbton haben: Ein Schatten hat über
+    // seine ganze Fläche dasselbe Verhältnis (bläuliche Verschiebung zu Abdunkelung), Kleidung und Haut streuen breit.
+    if (nCand >= 60) {
+      let best = 0, bi = 0;
+      for (let i = 0; i + 4 < 40; i++) { const sm = hist[i] + hist[i + 1] + hist[i + 2] + hist[i + 3] + hist[i + 4]; if (sm > best) { best = sm; bi = i; } }
+      if (best >= 60 && best >= 0.6 * nCand) {
+        const c0 = (bi + 2.5) * 0.04 - 0.2;
+        if (!this._tk) this._tk = new Uint8Array(t);
+        const tk = this._tk; tk.fill(0);
+        for (let o = 0; o < t; o++) if (tc[o] && Math.abs(tv[o] - c0) <= 0.13) tk[o] = 1;
+        // Ein Schatten liegt neben dem Körper und berührt ihn nur an den Füßen. Eine Fläche, die ringsum an Körperpunkte grenzt
+        // (z. B. graue Hose über dem Boden), ist keiner und bleibt Vordergrund.
+        const cc = labelCC(tk, tw, th, true), nB = new Int32Array(cc.count + 1), nG = new Int32Array(cc.count + 1);
+        for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) {
+          const o = y * tw + x, l = cc.labels[o]; if (!l) continue;
+          const nb = [x > 0 ? o - 1 : -1, x < tw - 1 ? o + 1 : -1, y > 0 ? o - tw : -1, y < th - 1 ? o + tw : -1];
+          for (const q of nb) { if (q < 0 || tk[q]) continue; if (mask[q]) nB[l]++; else nG[l]++; }
+        }
+        if (this.o.tintStats) for (let l = 1; l <= cc.count; l++) if (cc.area[l] >= 15) this.o.tintStats.push(['comp', this.n, cc.area[l], +(nB[l] / (nB[l] + nG[l] + 1)).toFixed(2)]);
+        let nFg = 0; for (let o = 0; o < t; o++) nFg += mask[o];
+        // Schattenfläche: wenig Kontakt zum Körper, oder groß im Vergleich zum Vordergrund (ein Schatten ist eine Fläche, Kleidung ein kleiner Streifen)
+        const isSh = l => nB[l] <= 0.6 * (nB[l] + nG[l] + 1) || (cc.area[l] >= 0.15 * nFg && nB[l] <= 0.8 * (nB[l] + nG[l] + 1));
+        for (let o = 0; o < t; o++) { const l = cc.labels[o]; if (l && isSh(l)) mask[o] = 0; }
+        this.tintFrames = (this.tintFrames || 0) + 1;
+      }
     }
     if (noMorph) return g;
     erode3(mask, tw, th, this.m2); dilate3(this.m2, tw, th, this.m3);
@@ -1714,6 +1789,16 @@ class Analyzer {
     }
     if (exAny) { const e2 = new Uint8Array(excl.length), e3 = new Uint8Array(excl.length); dilate3(excl, tw, th, e2); dilate3(e2, tw, th, e3); dilate3(e3, tw, th, excl); }
     const afterRGBA = sel[sel.length - 1].rgba;
+    // Blauverschiebung (log B/R) nachher gegen vorher, geglättet: Schatten im Himmelslicht wird bläulicher, ein Sandabdruck nicht.
+    const Ud = new Float32Array(N);
+    {
+      const bgc = this.bgRGBA, nS = sel.length;
+      for (let p = 0, o = 0; p < N; p++, o += 4) {
+        let rS = 0, bS = 0; for (let k = 0; k < nS; k++) { rS += sel[k].rgba[o]; bS += sel[k].rgba[o + 2]; }
+        Ud[p] = Math.log((bS / nS + 8) / (rS / nS + 8)) - Math.log((bgc[o + 2] + 8) / (bgc[o] + 8));
+      }
+      const tmpU = new Float32Array(N), outU = new Float32Array(N); boxBlur(Ud, w, h, 2, outU, tmpU); Ud.set(outU);
+    }
 
     // Registrierung vorher/nachher
     let shift = [0, 0], shiftOk = false, camSpread = 0;
@@ -1729,12 +1814,15 @@ class Analyzer {
     const xs = cal.worldPts.map(p => p[0]), ys = cal.worldPts.map(p => p[1]), xLine = cal.xLine || 0;
     const gx0 = xLine - 0.3, gx1 = Math.max(...xs) + 1.0, gy0 = Math.min(...ys) - 0.5, gy1 = Math.max(...ys) + 0.5;
     let rr = 0.01; while ((gx1 - gx0) / rr * (gy1 - gy0) / rr > 650000) rr *= 1.5;
-    const imp = findImprint({ Yb: this.bgY, Ya, temporal, shadowMotionThr: 14, w, h, excl, exW: tw, Hi: cal.Hi, shift, x0: gx0, x1: gx1, y0: gy0, y1: gy1, res: rr,
+    const imp = findImprint({ Yb: this.bgY, Ya, Ud, temporal, shadowMotionThr: 14, noShapeFilter: !!this.o.noShapeFilter, w, h, excl, exW: tw, Hi: cal.Hi, shift, x0: gx0, x1: gx1, y0: gy0, y1: gy1, res: rr,
       kSigma: o.kSigma || 5, minAbs: o.minAbs || 0.03, minAreaCm2: o.minAreaCm2 || 30 });
     res.afterRGBA = afterRGBA; res.beforeRGBA = this.bgRGBA;
     if (!imp.ok) { res.status = 'unreliable'; note('error', 'Der Sandbereich ist im Bild nicht sichtbar. Die Grube muss vollständig im Bild liegen.'); return res; }
     res.imprint = { nx: imp.nx, ny: imp.ny, x0: imp.x0, y0: imp.y0, res: imp.res, mask: imp.mask, labels: imp.labels, sigma: imp.sigma, thr: imp.thr };
-    const comps = imp.comps.filter(c => c.cx > xLine + 0.05);
+    const comps = imp.comps.filter(c => c.cx > xLine + 0.05 && !c.shadowLike);
+    const shadowDropped = imp.comps.filter(c => c.cx > xLine + 0.05 && c.shadowLike);
+    res.shadowDropped = shadowDropped.map(c => ({ minX: c.minX, maxX: c.maxX, areaCm2: c.areaCm2, contrast: c.contrast, why: c.shadowWhy }));
+    if (shadowDropped.length) note('info', 'Eine große, dunkle Fläche im Sand (' + shadowDropped.map(c => (c.areaCm2 / 1e4).toFixed(1) + ' m²').join(', ') + ') wurde als Schatten gewertet und nicht als Abdruck.');
     res.imgW = w; res.imgH = h; res.evidence = ev.evidence;
     res.contacts = comps.map(c => ({ id: c.id, minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, yAtMin: c.yAtMin, cx: c.cx, cy: c.cy, areaCm2: c.areaCm2, snr: c.snr }));
     if (!comps.length) { res.status = 'noimprint'; note('error', 'Es wurde kein Abdruck im Sand gefunden. Möglicherweise ist der Kontrast zu gering oder die Landung nicht im Bild.'); return res; }
@@ -1746,6 +1834,10 @@ class Analyzer {
     };
     const fLo = Elo - 0.05, fHi = Ehi + 0.05, fLen = Math.max(0.15, fHi - fLo);
     const ovl = c => Math.max(0, Math.min(c.maxX, fHi) - Math.max(c.minX, fLo));
+    if (comps.some(c => c.shapeOdd)) {
+      const fits = c => ovl(c) >= 0.5 * Math.min(c.maxX - c.minX, fLen) && Math.abs(c.cy - E[1]) < 1.6;
+      if (comps.some(c => !c.shapeOdd && fits(c))) { let n = 0; for (let k = comps.length - 1; k >= 0; k--) if (comps[k].shapeOdd) { comps.splice(k, 1); n++; } res.shapeDropped = n; }
+    }
     let grp = comps.filter(c => ovl(c) >= 0.5 * Math.min(c.maxX - c.minX, fLen) && Math.abs(c.cy - E[1]) < 1.6);
     let farFromFoot = false;
     if (!grp.length) {
@@ -1791,6 +1883,7 @@ class Analyzer {
     if (chosen.areaCm2 < 120) sPlaus = Math.max(sPlaus, 0.04 + (120 - chosen.areaCm2) / 120 * 0.06); // nur Bruchstück erkannt: Rand kann weiter vorn liegen
     if (chLen > 0.9) sPlaus = Math.max(sPlaus, 0.2 * (chLen - 0.9) + 0.05);
     if (o.mode !== 'nearest' && first.minX - nearest.minX > 0.5) sPlaus = Math.max(sPlaus, 0.15);
+    if (shadowDropped.some(c => c.minX < chosen.minX - 0.1)) { sPlaus = Math.max(sPlaus, 0.06); note('warn', 'Die dunkle Fläche lag vor dem gewählten Abdruck. Sie wurde als Schatten gewertet; bitte im Ergebnisbild prüfen, dass dort kein Abdruck war.'); }
     if (o.mode !== 'nearest' && chosen.areaCm2 > 700) sPlaus = Math.max(sPlaus, 0.12); // Fläche größer als zwei Füße: vermutlich Gesäß oder Hände, nicht der erste Bodenkontakt
     const parts = { geometrie: mc.sx, kante: sEdge, referenz: sRes, kamera: sCam, kontrast: sContrast, raster: sSampling, plausibilitaet: sPlaus };
     let var_ = 0; for (const k in parts) var_ += parts[k] * parts[k];
@@ -2302,7 +2395,7 @@ class SynthScene {
     const S = this.S = Object.assign({
       w: 640, h: 360, fps: 30, seed: 1, camName: 'side', cam: null, sand: SANDS.hell,
       rectL: 4.0, rectW: 1.0, rectY0: -0.5, tape: [240, 240, 235],
-      sun: [0.5, -0.7], shadowStrength: 0.38, imprintContrast: 0.16,
+      sun: [0.5, -0.7], shadowStrength: 0.38, shadowTint: null, stayX: 5.4, imprintContrast: 0.16,
       noise: 2.2, blur: 0.5, shutter: 1 / 500, lightDrift: 0.02, shiftPx: [0, 0], shakePx: 0,
       leadSec: 1.2, tailSec: 4.2, post: 'stand', spray: false,
       vx: 5.2, vz: 2.5, plant: false, takeoffX: -0.2, laneY: 0.0, shirt: [205, 45, 45], shorts: [35, 45, 115], extraRefs: 0, skid: 0.08
@@ -2424,7 +2517,8 @@ class SynthScene {
     }
     // Schritte beim Weggehen (liegen jenseits der Landung)
     P.plants = [];
-    for (let k = 0; k < 14; k++) {
+    const nPl = S.post === 'stay' ? Math.max(2, Math.floor((S.stayX - P.xs) / 0.6)) : 14; P.stayXe = P.xs + 0.6 * nPl;
+    for (let k = 0; k < nPl; k++) {
       const tp = P.tL + P.walkStart + 0.2 + 0.5 * k, xp = P.xs + 0.6 * (k + 1), fi = k % 2;
       P.plants.push({ t: tp, x: xp, f: fi, y: P.feet[fi].y });
       P.imprints.push({ t: tp, x0: xp - 0.05, y0: P.feet[fi].y, len: 0.30, wid: 0.11, depth: 0.6 });
@@ -2496,7 +2590,7 @@ class SynthScene {
         cz = tl < 0.3 ? 0.58 - 0.13 * Math.sin(Math.PI * tl / 0.3) : 0.58 + 0.35 * ss((tl - 0.3) / 0.7);
         lean = lerp(0.55, 0.05, ss((tl - 0.1) / 0.8)); armMode = tl < 0.5 ? 'land' : 'down';
       }
-      if (tl > W) cx = P.xs + 1.2 * (tl - W);
+      if (tl > W) cx = S.post === 'stay' ? Math.min(P.xs + 1.2 * (tl - W), P.stayXe) : P.xs + 1.2 * (tl - W);
       com = [cx, S.laneY, cz];
     }
     return { com, feet, lean, armMode, J, t };
@@ -2612,7 +2706,7 @@ class SynthScene {
         const t = L2 > 1e-9 ? clamp((px * vx + py * vy) / L2, 0, 1) : 0, d = Math.hypot(px - t * vx, py - t * vy);
         const v = clamp((c.r + 0.02 - d) / 0.04, 0, 1); if (v > cov) cov = v;
       }
-      if (cov > 0) { const f = 1 - st * cov; fr[o * 3] *= f; fr[o * 3 + 1] *= f; fr[o * 3 + 2] *= f * 1.01; }
+      if (cov > 0) { const k = st * cov, tn = S.shadowTint; if (tn) { fr[o * 3] *= 1 - k * tn[0]; fr[o * 3 + 1] *= 1 - k * tn[1]; fr[o * 3 + 2] *= 1 - k * tn[2]; } else { const f = 1 - k; fr[o * 3] *= f; fr[o * 3 + 1] *= f; fr[o * 3 + 2] *= f * 1.01; } }
     }
   }
   frame(k) {
@@ -2857,6 +2951,245 @@ if (typeof module !== 'undefined' && module.exports) module.exports = ZW;
 })(typeof window !== 'undefined' ? window : globalThis);
 
 ;
+/* Zonenweitsprung AI: zweites Handy über einen Raum-Code verbinden.
+   Beide Handys treten demselben Raum bei (Code oder QR-Code). Die Nachrichten laufen über öffentliche MQTT-Vermittler
+   (WebSocket, Port 443/8084/8081), egal in welchem Netz die Handys sind. Alles ist mit einem Schlüssel verschlüsselt, der aus dem
+   Raum-Code entsteht: Der Vermittler sieht nur unlesbare Bytes. Das letzte Ergebnis jedes Handys bleibt beim Vermittler gespeichert,
+   damit ein später beitretendes oder wieder verbundenes Handy es sofort bekommt. Es gibt kein Video, nur kleine Ergebnisse. */
+(function (root) {
+'use strict';
+const ZW = root.ZW = root.ZW || {};
+const BROKERS = ['wss://mqtt.eclipseprojects.io:443/mqtt', 'wss://broker.emqx.io:8084/mqtt', 'wss://test.mosquitto.org:8081'];
+const ALPHA = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; // ohne 0 O 1 I L
+const CODE_LEN = 8, PBKDF2_ITER = 120000, KEEPALIVE = 25, CONNECT_MS = 8000, PRESENCE_MS = 1500;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const rnd = n => { const a = new Uint8Array(n); (root.crypto || {}).getRandomValues(a); return a; };
+const hex = u8 => Array.from(u8, b => b.toString(16).padStart(2, '0')).join('');
+const rid = n => { const a = rnd(n); let s = ''; for (let i = 0; i < n; i++) s += ALPHA[a[i] % ALPHA.length].toLowerCase(); return s; };
+
+/* ---------------- Raum-Code */
+function newCode() { const a = rnd(CODE_LEN); let s = ''; for (let i = 0; i < CODE_LEN; i++) s += ALPHA[a[i] % ALPHA.length]; return s; }
+const fmtCode = c => c.slice(0, 4) + '-' + c.slice(4);
+// liest einen getippten Code (mit/ohne Strich, beliebige Schreibweise) oder einen Link mit "#zr=CODE"
+function parseCode(text) {
+  let t = String(text || '').trim(); const m = /[#&?]zr=([A-Za-z0-9\-]+)/.exec(t); if (m) t = m[1];
+  t = t.toUpperCase().replace(/[\s\-_]/g, '');
+  for (const ch of t) if (ALPHA.indexOf(ch) < 0) return null;
+  return t.length === CODE_LEN ? t : null;
+}
+const PAGES = 'https://mtlf-svg.github.io/zonenweitsprung-ai/';
+function baseUrl() {
+  try { const l = root.location; if ((l.protocol === 'https:' || l.protocol === 'http:') && !/claude\.(ai|com)|claudeusercontent/.test(l.hostname)) return l.origin + l.pathname; } catch (e) { /* */ }
+  return PAGES;
+}
+const roomUrl = code => baseUrl() + '#zr=' + code;
+
+/* ---------------- Verschlüsselung (AES-GCM, Schlüssel und Raum-Kennung aus dem Code per PBKDF2) */
+async function deriveRoom(code) {
+  const S = root.crypto && root.crypto.subtle; if (!S) throw new Error('Für die Verbindung muss die Seite über https geöffnet sein.');
+  const base = await S.importKey('raw', enc.encode(code), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await S.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('zonenweitsprung-ai/v1'), iterations: PBKDF2_ITER }, base, 384));
+  return { key: await S.importKey('raw', bits.slice(0, 32), 'AES-GCM', false, ['encrypt', 'decrypt']), room: hex(bits.slice(32, 48)) };
+}
+async function seal(key, obj) {
+  const iv = rnd(12), ct = new Uint8Array(await root.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(obj))));
+  const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return out;
+}
+async function unseal(key, u8) {
+  if (u8.length < 29) throw new Error('kurz');
+  return JSON.parse(dec.decode(await root.crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8.slice(0, 12) }, key, u8.slice(12))));
+}
+
+/* ---------------- Minimaler MQTT-3.1.1-Client über WebSocket */
+const u16 = n => [n >> 8 & 255, n & 255];
+const mstr = s => { const b = enc.encode(s); return [...u16(b.length), ...b]; };
+function varint(n) { const o = []; do { let b = n % 128; n = Math.floor(n / 128); if (n > 0) b |= 128; o.push(b); } while (n > 0); return o; }
+function packet(first, body) { const h = [first, ...varint(body.length)], out = new Uint8Array(h.length + body.length); out.set(h); out.set(body, h.length); return out; }
+class Mqtt {
+  constructor(url, o) { this.url = url; this.o = o; this.ws = null; this.buf = new Uint8Array(0); this.pid = 1; this.onmessage = null; this.onclose = null; this.up = false; this.waiters = {}; this.timer = null; }
+  connect() {
+    return new Promise((resolve, reject) => {
+      let done = false; const fail = e => { if (done) return; done = true; clearTimeout(to); try { this.ws && this.ws.close(); } catch (x) { /* */ } reject(e instanceof Error ? e : new Error(String(e))); };
+      const to = setTimeout(() => fail(new Error('Zeitüberschreitung')), CONNECT_MS);
+      let ws; try { ws = this.ws = new WebSocket(this.url, 'mqtt'); } catch (e) { return fail(e); }
+      ws.binaryType = 'arraybuffer';
+      ws.onerror = () => fail(new Error('keine Verbindung'));
+      ws.onclose = () => { clearInterval(this.timer); const was = this.up; this.up = false; if (!done) fail(new Error('geschlossen')); else if (was && this.onclose) this.onclose(); };
+      ws.onopen = () => {
+        const w = this.o.will, cid = this.o.clientId;
+        const body = [...mstr('MQTT'), 4, 0x02 | (w ? 0x04 | (w.retain ? 0x20 : 0) : 0), ...u16(KEEPALIVE), ...mstr(cid)];
+        if (w) { body.push(...mstr(w.topic), ...u16(w.payload.length), ...w.payload); }
+        ws.send(packet(0x10, Uint8Array.from(body)));
+      };
+      this.waiters.connack = rc => { if (done) return; if (rc !== 0) return fail(new Error('abgelehnt (' + rc + ')')); done = true; clearTimeout(to); this.up = true; this.timer = setInterval(() => this._raw(Uint8Array.from([0xC0, 0])), KEEPALIVE * 1000 * 0.6); resolve(this); };
+      ws.onmessage = ev => this._feed(new Uint8Array(ev.data));
+    });
+  }
+  _raw(u8) { try { if (this.ws && this.ws.readyState === 1) this.ws.send(u8); } catch (e) { /* */ } }
+  _feed(u8) {
+    const b = new Uint8Array(this.buf.length + u8.length); b.set(this.buf); b.set(u8, this.buf.length); this.buf = b;
+    for (;;) {
+      if (this.buf.length < 2) return;
+      let mul = 1, len = 0, i = 1, d;
+      do { if (i >= this.buf.length) return; d = this.buf[i++]; len += (d & 127) * mul; mul *= 128; } while ((d & 128) && i < 5);
+      if (this.buf.length < i + len) return;
+      const hdr = this.buf[0], body = this.buf.slice(i, i + len); this.buf = this.buf.slice(i + len);
+      this._packet(hdr, body);
+    }
+  }
+  _packet(hdr, b) {
+    const t = hdr >> 4;
+    if (t === 2) { if (this.waiters.connack) this.waiters.connack(b[1]); }
+    else if (t === 9) { const w = this.waiters['s' + (b[0] << 8 | b[1])]; if (w) { delete this.waiters['s' + (b[0] << 8 | b[1])]; w(); } }
+    else if (t === 3) {
+      const tl = b[0] << 8 | b[1], topic = dec.decode(b.slice(2, 2 + tl)), qos = hdr >> 1 & 3; let p = 2 + tl;
+      if (qos > 0) { const id = b.slice(p, p + 2); p += 2; if (qos === 1) this._raw(packet(0x40, id)); }
+      if (this.onmessage) this.onmessage(topic, b.slice(p), !!(hdr & 1));
+    }
+  }
+  subscribe(filter) {
+    return new Promise((resolve, reject) => {
+      const id = this.pid++ & 0xFFFF || 1, to = setTimeout(() => reject(new Error('Abo nicht bestätigt')), 6000);
+      this.waiters['s' + id] = () => { clearTimeout(to); resolve(); };
+      this._raw(packet(0x82, Uint8Array.from([...u16(id), ...mstr(filter), 0])));
+    });
+  }
+  publish(topic, payload, retain) {
+    const t = enc.encode(topic), body = new Uint8Array(2 + t.length + payload.length); body.set(u16(t.length)); body.set(t, 2); body.set(payload, 2 + t.length);
+    this._raw(packet(0x30 | (retain ? 1 : 0), body));
+  }
+  close() { clearInterval(this.timer); try { this._raw(Uint8Array.from([0xE0, 0])); this.ws.close(); } catch (e) { /* */ } this.up = false; }
+}
+
+/* ---------------- Relay: gleiche Schnittstelle wie ZW.Link (onState, onMessage, send, toLocal, close, peer, state) */
+class Relay {
+  constructor(opts) {
+    this.o = Object.assign({ name: ZW.deviceName ? ZW.deviceName() : 'Handy', brokers: BROKERS }, opts || {});
+    this.state = 'idle'; this.id = rid(8); this.peer = null; this.offset = 0; this.rtt = null; this.lastSeen = 0; this.code = null;
+    this.on = { state: [], message: [] }; this.conns = []; this.seen = new Set(); this.others = {}; this.closed = false; this.lastRes = null; this.retry = {};
+  }
+  onState(f) { this.on.state.push(f); } onMessage(f) { this.on.message.push(f); }
+  _set(st, info) { if (this.state === st && !info) return; this.state = st; this.on.state.forEach(f => { try { f(st, info); } catch (e) { console.error(e); } }); }
+  _topic(kind, id) { return 'zw1/' + this.room + '/' + kind + '/' + id; }
+  /* Raum betreten. Ergebnis: Anzahl erreichter Vermittler. Wirft, wenn keiner erreichbar ist. */
+  async join(code) {
+    if (typeof WebSocket !== 'function') throw new Error('Dieser Browser unterstützt die Verbindung nicht.');
+    this.close(true); this.closed = false; this.code = code; this._set('connecting');
+    const r = await deriveRoom(code); this.key = r.key; this.room = r.room;
+    const results = await Promise.all(this.o.brokers.map(u => this._connectBroker(u).then(() => true, e => { this.lastErr = e; setTimeout(() => this._brokerLost(u), 0); return false; })));
+    const n = results.filter(Boolean).length;
+    if (!n) { this._set('failed'); throw new Error('Kein Vermittler erreichbar (' + (this.lastErr && this.lastErr.message || 'Netz') + '). Ist das Netz gesperrt?'); }
+    this._set('waiting'); this._scheduleCheck(); return n;
+  }
+  async _connectBroker(url) {
+    const will = { topic: this._topic('p', this.id), payload: new Uint8Array(0), retain: true };
+    const c = new Mqtt(url, { clientId: 'zw' + this.id + rid(4), will });
+    c.onmessage = (topic, payload, retain) => this._onMsg(url, topic, payload, retain);
+    c.onclose = () => { this.conns = this.conns.filter(x => x !== c); if (!this.closed) { this._brokerLost(url); } };
+    await c.connect(); await c.subscribe('zw1/' + this.room + '/#'); c.url = url; this.conns.push(c);
+    await this._announce(c);
+    this.retry[url] = 0; return c;
+  }
+  async _announce(c) {
+    const hello = await seal(this.key, { k: 'hello', id: this.id, name: this.o.name, t: Date.now() });
+    c.publish(this._topic('p', this.id), hello, true);
+    if (this.lastRes) c.publish(this._topic('r', this.id), this.lastRes, true);
+  }
+  _brokerLost(url) {
+    if (this.closed) return;
+    if (!this.conns.length && (this.state === 'open' || this.state === 'waiting')) this._set('lost');
+    const n = this.retry[url] = (this.retry[url] || 0) + 1, wait = Math.min(1500 * Math.pow(1.7, n - 1), 20000);
+    setTimeout(() => { if (this.closed) return; if (this.conns.some(c => c.url === url)) return; this._connectBroker(url).then(() => { if (this.conns.length === 1 || this.state === 'lost') this._set(this.peer ? 'open' : 'waiting'); }, () => this._brokerLost(url)); }, wait);
+  }
+  async _onMsg(url, topic, payload, retain) {
+    const parts = topic.split('/'); if (parts.length !== 4 || parts[0] !== 'zw1' || parts[1] !== this.room) return;
+    const kind = parts[2], from = parts[3];
+    if (kind === 'p' || kind === 'r') {
+      if (from === this.id) return;
+      if (!payload.length) { // Eintrag gelöscht: Gerät hat den Raum verlassen oder die Verbindung verloren
+        if (kind === 'p') { const o = this.others[from]; if (o) { o.via.delete(url); if (!o.via.size) { delete this.others[from]; this._peerGone(from); } } }
+        return;
+      }
+    } else if (kind === 'm') { if (parts[3] !== this.id) return; }
+    else return;
+    let m; try { m = await unseal(this.key, payload); } catch (e) { return; } // falscher Raum-Code oder fremde Nachricht: ignorieren
+    const dedupe = hex(payload.slice(0, 12)); if (this.seen.has(dedupe)) { if (kind === 'p' && m.id && this.others[m.id]) this.others[m.id].via.add(url); return; }
+    this.seen.add(dedupe); if (this.seen.size > 400) this.seen = new Set(Array.from(this.seen).slice(-200));
+    this.lastSeen = Date.now(); if (this.peer && (m.from === this.peer.id || m.id === this.peer.id || from === this.peer.id)) this.peerSeen = Date.now();
+    if (kind === 'p') {
+      if (!m.id || m.id === this.id) return; const first = !this.others[m.id];
+      const o = this.others[m.id] = this.others[m.id] || { id: m.id, name: m.name || 'Handy', via: new Set(), alive: false }; o.via.add(url); o.name = m.name || o.name;
+      if (first) this._probe(o);
+      return;
+    }
+    if (kind === 'r') { if (m.k === 'res' && this.peer && this.peer.id === from) this._deliver(m); else if (m.k === 'res') (this.pendingRes = this.pendingRes || {})[from] = m; return; }
+    // kind m: direkte Nachricht an dieses Gerät
+    if (m.k === 'ping') return this._to(m.from, { k: 'pong', t0: m.t0, t1: Date.now(), from: this.id, name: this.o.name, busy: !!(this.peer && this.peer.id !== m.from) });
+    if (m.k === 'pong') return this._pong(m);
+    if (m.k === 'bye') { if (this.peer && this.peer.id === m.from) this._peerGone(m.from); return; }
+    this._deliver(m);
+  }
+  _deliver(m) { this.on.message.forEach(f => { try { f(m); } catch (e) { console.error(e); } }); }
+  async _to(id, obj) {
+    if (!this.key) return; const p = await seal(this.key, obj), t = this._topic('m', id);
+    for (const c of this.conns) c.publish(t, p, false);
+  }
+  _probe(o) { let n = 0; const go = () => { if (this.closed || !this.others[o.id] || (this.peer && this.peer.id === o.id)) return; if (n++ < 6) { this._to(o.id, { k: 'ping', t0: Date.now(), from: this.id }); setTimeout(go, n < 3 ? 400 : 2500); } }; go(); }
+  _pong(m) {
+    const now = Date.now(), rtt = now - m.t0, o = this.others[m.from];
+    if (m.busy) { if (!this.peer) this._set(this.state, { busy: true }); return; }
+    if (!o) return;
+    if (!this.peer) { // erstes antwortendes Gerät ist das zweite Handy
+      this.peer = { id: m.from, name: m.name || o.name }; this.rtt = null; this.peerSeen = Date.now(); this._set('open', { hello: true });
+      const pend = this.pendingRes && this.pendingRes[m.from]; if (pend) { delete this.pendingRes[m.from]; this._deliver(pend); }
+    }
+    if (this.peer.id === m.from && rtt >= 0 && rtt < 5000 && (this.rtt == null || rtt <= this.rtt + 60)) { this.rtt = rtt; this.offset = m.t1 - (m.t0 + rtt / 2); this._set(this.state, { ping: true }); }
+  }
+  _peerGone(id) { if (this.peer && this.peer.id === id) { this.peer = null; this.rtt = null; this.offset = 0; this._set(this.conns.length ? 'waiting' : 'lost', { gone: true }); } }
+  _scheduleCheck() { /* Sitzt noch ein veralteter Eintrag? Gelegentlich neu anpingen. */
+    clearInterval(this.chk);
+    this.chk = setInterval(() => {
+      if (this.closed) return clearInterval(this.chk);
+      for (const id in this.others) if (!this.peer || this.peer.id !== id) this._probe(this.others[id]);
+      if (this.peer) { this._to(this.peer.id, { k: 'ping', t0: Date.now(), from: this.id }); if (Date.now() - (this.peerSeen || 0) > 80000) { delete this.others[this.peer.id]; this._peerGone(this.peer.id); } }
+    }, 25000);
+  }
+  /* Ergebnis senden: wird beim Vermittler aufbewahrt (letztes Ergebnis), alles andere geht direkt an das zweite Handy. */
+  send(obj) {
+    if (!this.key || !this.conns.length) return false;
+    seal(this.key, Object.assign({ from: this.id }, obj)).then(p => {
+      if (obj.k === 'res') { this.lastRes = p; for (const c of this.conns) c.publish(this._topic('r', this.id), p, true); }
+      else if (this.peer) for (const c of this.conns) c.publish(this._topic('m', this.peer.id), p, false);
+    });
+    return true;
+  }
+  /* Seite kommt wieder in den Vordergrund (iPhone schläft Verbindungen ein): tote Verbindungen sofort neu aufbauen, alles neu anpingen. */
+  poke() {
+    if (this.closed || !this.key) return;
+    this.conns = this.conns.filter(c => c.ws && c.ws.readyState === 1);
+    for (const u of this.o.brokers) if (!this.conns.some(c => c.url === u)) { this.retry[u] = 0; this._connectBroker(u).then(() => { if (this.state === 'lost') this._set(this.peer ? 'open' : 'waiting'); }, () => this._brokerLost(u)); }
+    for (const id in this.others) if (!this.peer || this.peer.id !== id) this._probe(this.others[id]);
+    if (this.peer) this._to(this.peer.id, { k: 'ping', t0: Date.now(), from: this.id });
+  }
+  toLocal(peerMs) { return peerMs - this.offset; }
+  close(silent) {
+    clearInterval(this.chk); const had = this.conns.slice(); this.closed = true;
+    if (this.key && had.length) { // Eintrag aufräumen, damit nichts liegen bleibt
+      const empty = new Uint8Array(0);
+      seal(this.key, { k: 'bye', from: this.id }).then(b => { for (const c of had) { try { if (this.peer) c.publish(this._topic('m', this.peer.id), b, false); } catch (e) { /* */ } } });
+      for (const c of had) { try { c.publish(this._topic('p', this.id), empty, true); c.publish(this._topic('r', this.id), empty, true); } catch (e) { /* */ } }
+      setTimeout(() => had.forEach(c => c.close()), 250);
+    }
+    this.conns = []; this.others = {}; this.peer = null; this.rtt = null; this.offset = 0; this.lastRes = null; this.pendingRes = {};
+    if (!silent) this._set('closed');
+  }
+}
+
+Object.assign(ZW, { Relay, Mqtt, relayNewCode: newCode, relayFormat: fmtCode, relayParse: parseCode, relayUrl: roomUrl, relayBrokers: BROKERS, relayDerive: deriveRoom });
+if (typeof module !== 'undefined' && module.exports) module.exports = ZW;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+;
 /* Zonenweitsprung AI: kleiner QR-Code-Erzeuger (Bytemodus, Fehlerkorrektur L oder M, Version 1 bis 40). */
 (function (root) {
 'use strict';
@@ -2936,7 +3269,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = ZW;
 'use strict';
 const ZW = window.ZW, $ = id => document.getElementById(id), clamp = ZW.clamp;
 const STORE = 'zwsm.v1';
-const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, foul: true, zoneDepth: 0, stun: true, jumps: [] };
+const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, foul: true, zoneDepth: 0, zoneAuto: true, broker: '', jumps: [] };
 let cfg = Object.assign({}, defaults);
 try { const j = JSON.parse(localStorage.getItem(STORE) || 'null'); if (j && typeof j === 'object') cfg = Object.assign({}, defaults, j); } catch (e) { /* kein Speicher */ }
 const persist = () => { try { localStorage.setItem(STORE, JSON.stringify(cfg)); } catch (e) { /* ignorieren */ } };
@@ -2995,7 +3328,7 @@ function syncCfgUi() {
   setSeg(['modeFirst', 'modeNear'], cfg.mode === 'first' ? 'modeFirst' : 'modeNear');
   setSeg(['takeL', 'takeR'], cfg.takeoff === 'left' ? 'takeL' : 'takeR');
   document.querySelectorAll('[data-res]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.res === cfg.res ? 'true' : 'false'));
-  $('cfgPip').checked = !!cfg.pip; $('cfgFoul').checked = cfg.foul !== false; $('cfgZone').value = cfg.zoneDepth || 0; $('cfgStun').checked = cfg.stun !== false;
+  $('cfgPip').checked = !!cfg.pip; $('cfgFoul').checked = cfg.foul !== false; $('cfgZone').value = cfg.zoneDepth || 0; $('cfgBroker').value = cfg.broker || ''; $('cfgZoneAuto').checked = cfg.zoneAuto !== false;
 }
 function readDims(a, b) {
   const L = num($(a).value), W = num($(b).value);
@@ -3649,13 +3982,27 @@ async function startLive() {
   S.live = { stream, v, can, g, W, H, raf: 0 };
   $('flowCard').hidden = false; $('steps').parentElement.hidden = false; setStage('calib'); $('calPanel').hidden = true; $('idleCard').hidden = true;
   // Vorschau mit automatischer Zonenerkennung
-  let lastDet = 0, quad = null, conf = 0;
+  let lastDet = 0, quad = null, conf = 0, stable = 0, vfail = false;
   const loop = ts => {
     if (!S.live || S.stage !== 'calib' || S.calib) return;
     g.drawImage(v, 0, 0, W, H); const id = g.getImageData(0, 0, W, H); putImage(id.data, W, H);
-    if (ts - lastDet > 1400) { lastDet = ts; try { const r = ZW.detectZone(id.data, W, H, cfg.L, cfg.W); if (r.ok && r.cands[0].conf >= 0.35) { quad = ZW.orientQuad(r.cands[0].corners, cfg.takeoff); conf = r.cands[0].conf; } else { quad = null; } } catch (e) { quad = null; } }
-    if (quad) { cx.beginPath(); quad.forEach((p, i) => (i ? cx.lineTo(p[0], p[1]) : cx.moveTo(p[0], p[1]))); cx.closePath(); cx.lineWidth = 3 * px(); cx.strokeStyle = '#f2c230'; cx.stroke(); }
-    hud([{ t: quad ? 'Zone erkannt' : 'Zone suchen: Kamera so halten, dass die Markierung im Bild ist', c: quad ? 'good' : 'warn' }]);
+    if (ts - lastDet > 1200) {
+      lastDet = ts; let nq = null, nc = 0;
+      try { const r = ZW.detectZone(id.data, W, H, cfg.L, cfg.W); if (r.ok && r.cands[0].conf >= 0.35) { nq = ZW.orientQuad(r.cands[0].corners, cfg.takeoff); nc = r.cands[0].conf; } } catch (e) { nq = null; }
+      // Stabil, wenn das Viereck bei mehreren Messungen hintereinander fast an derselben Stelle liegt
+      if (nq && quad && nq.every((p, i) => Math.hypot(p[0] - quad[i][0], p[1] - quad[i][1]) <= 0.012 * W)) stable++; else stable = nq ? 1 : 0;
+      quad = nq; conf = nc;
+      if (stable < 3) vfail = false;
+      // Übernommen wird nur, wenn die geprüfte Zonensuche (Linien einrasten) dieselbe Zone bestätigt. Das wird einmal je ruhiger Phase versucht.
+      if (cfg.zoneAuto !== false && stable === 3 && conf >= 0.5 && !S.live.frozen) {
+        let v = null; try { v = ZW.findZone(id.data, W, H, cfg.L, cfg.W, cfg.takeoff); } catch (e) { v = null; }
+        if (v && v.ok) { toast('Zone erkannt und übernommen.'); return freeze(); }
+        vfail = true;
+      }
+    }
+    if (quad) { cx.beginPath(); quad.forEach((p, i) => (i ? cx.lineTo(p[0], p[1]) : cx.moveTo(p[0], p[1]))); cx.closePath(); cx.lineWidth = 3 * px(); cx.strokeStyle = stable >= 2 ? '#3ecf8e' : '#f2c230'; cx.stroke(); }
+    const auto = cfg.zoneAuto !== false;
+    hud([quad ? vfail ? { t: 'Zone gefunden, aber die Linien sind nicht sauber genug. Näher herangehen oder „Zone übernehmen“ und von Hand setzen.', c: 'warn' } : { t: auto ? (stable >= 2 ? 'Zone erkannt: Kamera ruhig halten …' : 'Zone gefunden, wird geprüft …') : 'Zone erkannt', c: 'good' } : { t: 'Zone suchen: Alle vier Ecken der Markierung sollen im Bild sein, etwas Abstand halten', c: 'warn' }]);
     S.live.raf = requestAnimationFrame(loop);
   };
   S.live.raf = requestAnimationFrame(loop);
@@ -3663,8 +4010,8 @@ async function startLive() {
   const cancel = document.createElement('button'); cancel.className = 'btn ghost'; cancel.type = 'button'; cancel.textContent = 'Abbrechen'; cancel.style.marginTop = '8px'; cancel.style.width = '100%';
   const holder = document.createElement('div'); holder.id = 'liveBtns'; holder.appendChild(btn); holder.appendChild(cancel); stageEl.parentElement.appendChild(holder);
   cancel.onclick = () => { holder.remove(); resetAll(); };
-  btn.onclick = async () => {
-    holder.remove(); cancelAnimationFrame(S.live.raf); g.drawImage(v, 0, 0, W, H); const first = g.getImageData(0, 0, W, H).data;
+  const freeze = async () => {
+    S.live.frozen = true; holder.remove(); cancelAnimationFrame(S.live.raf); g.drawImage(v, 0, 0, W, H); const first = g.getImageData(0, 0, W, H).data;
     const src = { kind: 'live', w: W, h: H, fps: 20, native: 20, count: Infinity, name: 'Live-Kamera', _t: 0, _n: 0, _t0: 0,
       async first() { return first; },
       async frame() { const now = performance.now(); if (this._n === 0) { this._t0 = now; this._w0 = Date.now(); } const target = this._t0 + this._n * 50; if (target > now) await sleep(target - now); this._n++; g.drawImage(v, 0, 0, W, H); const el = (performance.now() - this._t0) / 1000; if (this._n > 10) this.fps = clamp(this._n / el, 6, 30); return g.getImageData(0, 0, W, H).data; },
@@ -3672,36 +4019,47 @@ async function startLive() {
     $('btnStopLive').onclick = () => { S.stopLive = true; src.count = src._n + 1; };
     await beginCalibration(src);
   };
+  btn.onclick = freeze;
 }
 $('btnLive').onclick = () => startLive();
 
 /* ------------------------------------------------------------------ Zweites Handy (zweite Kamera) */
-const LK = { link: null, inbox: [], bc: null, dlg: null, role: 'main', view: 'main', offerUrl: '', answerUrl: '', msg: '', msgCls: '', wasOpen: false };
+const LK = { link: null, inbox: [], dlg: null, role: 'main', code: '', msg: '', msgCls: '', wasOpen: false };
+const ROOM_KEY = 'zw-room', ROOM_TTL = 12 * 3600e3;
 const peerName = () => (LK.link && LK.link.peer && LK.link.peer.name) || 'Zweites Handy';
 function setLkMsg(t, c) { LK.msg = t || ''; LK.msgCls = c || ''; renderLkDialog(); }
-function newLink() {
+function roomSave(code, role) { try { localStorage.setItem(ROOM_KEY, JSON.stringify({ code, role, t: Date.now() })); } catch (e) { /* ohne Speicher */ } }
+function roomForget() { try { localStorage.removeItem(ROOM_KEY); } catch (e) { /* */ } }
+function roomSaved() { try { const o = JSON.parse(localStorage.getItem(ROOM_KEY) || 'null'); if (o && ZW.relayParse(o.code) && Date.now() - o.t < ROOM_TTL) return o; } catch (e) { /* */ } return null; }
+const BROKER_OK = /^wss:\/\/\S+$|^ws:\/\/(127\.0\.0\.1|localhost)[:/]\S*$/;
+function brokerList() { const b = String(cfg.broker || '').trim(); return BROKER_OK.test(b) ? [b] : null; }
+/* Raum betreten. role: 'main' (hat den Code erzeugt), 'join' (hat Link oder Code bekommen), 'auto' (nach dem Neuladen). */
+async function joinRoom(code, role) {
   if (LK.link) LK.link.close(true);
-  const l = LK.link = new ZW.Link({ stun: cfg.stun !== false }); LK.inbox = []; LK.wasOpen = false; LK.offerUrl = ''; LK.answerUrl = '';
+  const o = { name: ZW.deviceName() }, bl = brokerList(); if (bl) o.brokers = bl;
+  const l = LK.link = new ZW.Relay(o); LK.inbox = []; LK.wasOpen = false; LK.code = code; LK.role = role; LK.msg = ''; LK.msgCls = '';
   l.onState((st, info) => { if (l === LK.link) onLinkState(st, info); });
   l.onMessage(m => { if (l === LK.link) onLinkMsg(m); });
-  return l;
+  roomSave(code, role); linkChip(); renderLkDialog();
+  try { await l.join(code); if (l === LK.link && S.res) linkShare(); }
+  catch (e) { if (l === LK.link) setLkMsg((e && e.message) || 'Die Verbindung ist fehlgeschlagen.', 'bad'); }
 }
 function onLinkState(st, info) {
+  if (info && info.busy && !LK.wasOpen) { LK.msg = 'In diesem Raum sind schon zwei Handys. Bitte am Hauptgerät einen neuen Code erstellen.'; LK.msgCls = 'bad'; }
   if (st === 'open' && !LK.wasOpen) {
     LK.wasOpen = true; LK.msg = ''; LK.msgCls = ''; toast('Zweite Kamera verbunden.');
-    if (LK.role === 'join' && LK.dlg) LK.dlg.close();
+    if (LK.role !== 'main' && LK.dlg) LK.dlg.close();
     if (S.res) linkShare();
   } else if (st === 'lost') toast('Verbindung zur zweiten Kamera unterbrochen.', 5000);
-  else if (st === 'failed') { LK.msg = 'Die Verbindung ist fehlgeschlagen. Beide Handys müssen im selben WLAN sein (kein Gastnetz). Oder in den Einstellungen „Auch über Mobilfunk oder fremde Netze verbinden“ einschalten.'; LK.msgCls = 'bad'; }
+  else if (st === 'waiting' && info && info.gone) { LK.wasOpen = false; toast('Das zweite Handy hat die Verbindung verlassen.', 5000); }
   linkChip(); renderLkDialog(); if (S.stage === 'result') renderPeer();
 }
+const CHIP = { open: ['good', () => peerName() + ' verbunden'], waiting: ['', () => 'Wartet auf zweites Handy'], connecting: ['', () => 'Verbinde …'], lost: ['warn', () => 'Verbindung unterbrochen'], failed: ['bad', () => 'Kein Vermittler erreichbar'] };
 function linkChip() {
-  const c = $('linkChip'), l = LK.link, st = l ? l.state : 'idle', b = $('btnLink');
-  const show = l && (st === 'open' || st === 'lost' || st === 'failed');
-  c.hidden = !show; b.textContent = st === 'open' ? 'Zweite Kamera: ' + peerName() + ' verbunden' : 'Zweites Handy verbinden';
-  if (!show) return;
-  c.className = 'chip linkchip ' + (st === 'open' ? 'good' : st === 'lost' ? 'warn' : 'bad');
-  c.textContent = st === 'open' ? peerName() + ' verbunden' : st === 'lost' ? 'Verbindung unterbrochen' : 'Verbindung fehlgeschlagen';
+  const c = $('linkChip'), l = LK.link, st = l ? l.state : 'idle', b = $('btnLink'), ci = CHIP[st];
+  c.hidden = !ci; b.textContent = st === 'open' ? 'Zweite Kamera: ' + peerName() + ' verbunden' : 'Zweites Handy verbinden';
+  if (!ci) return;
+  c.className = ('chip linkchip ' + ci[0]).trim(); c.textContent = ci[1]();
 }
 /* Daten vom anderen Handy sind nicht vertrauenswürdig: nur erwartete Felder und Typen übernehmen */
 function cleanPeer(m) {
@@ -3721,7 +4079,7 @@ function onLinkMsg(m) {
 }
 /* eigenes Ergebnis an das andere Handy schicken */
 function linkShare() {
-  const l = LK.link; if (!l || l.state !== 'open' || !S.res) return;
+  const l = LK.link; if (!l || !S.res || !['open', 'waiting', 'lost'].includes(l.state)) return;
   const r = S.res, v = currentValue(), F = r.foul, msg = { k: 'res', id: String(r.wallEnd || Date.now()), wallEnd: r.wallEnd || Date.now(), wallTake: r.wallTake || null, name: ZW.deviceName(), dist: v ? { m: v.dist, u95: v.u95, grade: v.grade } : null, foul: null, img: null };
   if (cfg.foul !== false && F) {
     msg.foul = { state: F.state, margin: F.margin == null ? null : F.margin, u95: F.u95 == null ? null : F.u95, why: F.why || '' };
@@ -3778,93 +4136,61 @@ function renderPeer() {
 }
 
 /* ----- Verbinden: Dialog */
-const LK_QR = id => '<canvas class="qr" id="' + id + '" role="img" aria-label="QR-Code" hidden></canvas>';
-const LK_URL = (u, c, sh) => '<div class="row" style="align-items:center"><input class="lkurl" id="' + u + '" readonly aria-label="Link"><button type="button" class="btn sm" id="' + c + '">Link kopieren</button><button type="button" class="btn sm" id="' + sh + '" hidden>Teilen</button></div>';
 const LK_HTML = '<h3>Zweites Handy verbinden</h3>'
-  + '<div id="lkMain"><p id="lkBusy" class="muted">Verbindung wird vorbereitet …</p><div id="lkOffer" hidden>'
-  + '<ol class="small"><li>Auf dem zweiten Handy die Kamera-App öffnen und diesen Code scannen. Oder den Link dorthin schicken und öffnen.</li><li>Das zweite Handy zeigt dann einen Antwort-Code. Mit der Kamera-App dieses Geräts scannen oder den Antwort-Link unten einfügen.</li></ol>'
-  + LK_QR('lkQr') + LK_URL('lkUrl', 'lkCopy', 'lkShare')
-  + '<hr><label for="lkAns" class="small" style="font-weight:600">Antwort vom zweiten Handy</label><textarea id="lkAns" rows="3" placeholder="Antwort-Link hier einfügen" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>'
-  + '<div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="lkPaste">Einfügen</button><button type="button" class="btn sm primary" id="lkGo">Verbinden</button></div></div></div>'
-  + '<div id="lkJoin" hidden><p id="lkBusy2" class="muted">Verbindung wird vorbereitet …</p><div id="lkAnswer" hidden>'
-  + '<ol class="small"><li>Auf dem Hauptgerät diesen Antwort-Code mit der Kamera-App scannen. Oder den Link dorthin schicken und öffnen.</li><li>Danach verbinden sich beide Handys von selbst. Dieses Fenster bleibt offen.</li></ol>'
-  + LK_QR('lkQr2') + LK_URL('lkUrl2', 'lkCopy2', 'lkShare2') + '</div></div>'
-  + '<div id="lkRecv" hidden><div id="lkRecvUrl" hidden><p class="small">Antwort-Link zum Einfügen im Fenster des Hauptgeräts:</p>' + LK_URL('lkUrl3', 'lkCopy3', 'lkShare3') + '</div></div>'
-  + '<div id="lkDone" hidden><p><b id="lkWho"></b> ist verbunden. Beide Handys tauschen jetzt ihre Ergebnisse aus.</p>'
+  + '<div id="lkRoom"><p class="small" id="lkHow"></p>'
+  + '<div class="lkcode" id="lkCode" aria-live="polite"></div>'
+  + '<canvas class="qr" id="lkQr" role="img" aria-label="QR-Code zum Verbinden" hidden></canvas>'
+  + '<div class="row" style="align-items:center"><input class="lkurl" id="lkUrl" readonly aria-label="Link zum Verbinden"><button type="button" class="btn sm" id="lkCopy">Link kopieren</button><button type="button" class="btn sm" id="lkShare" hidden>Teilen</button></div>'
+  + '<p id="lkStat" class="small muted" style="margin:10px 0 0"></p>'
+  + '<details id="lkJoinBox" style="margin-top:12px"><summary class="small" style="cursor:pointer;font-weight:600">Ich habe schon einen Code</summary>'
+  + '<div class="row" style="margin-top:8px;align-items:center"><input class="lkurl" id="lkIn" aria-label="Code vom anderen Handy" placeholder="XXXX-XXXX" maxlength="60" autocomplete="off" autocapitalize="characters" spellcheck="false"><button type="button" class="btn sm primary" id="lkJoin">Beitreten</button></div></details>'
+  + '<div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="lkNew">Neuen Code erstellen</button></div></div>'
+  + '<div id="lkDone" hidden><p><b id="lkWho"></b> ist verbunden. Beide Handys tauschen jetzt ihre Ergebnisse aus. Es geht kein Video über den Vermittler, nur kleine Ergebnisse, und alles ist mit dem Code verschlüsselt.</p>'
   + '<p class="small" style="font-weight:600;margin-bottom:4px">So steht die zweite Kamera gut</p><ul class="small" style="margin:0 0 10px;padding-left:20px;display:grid;gap:4px"><li>Quer zur Sprungrichtung, in etwa auf Höhe der Absprunglinie und der Zone, am besten auf der anderen Seite der Bahn als das erste Handy.</li><li>Fest montiert (Stativ, Klammer), nicht von Hand gehalten.</li><li>Auf jedem Handy die Zone eigens markieren und „Absprunglinie liegt links/rechts“ passend zum eigenen Bild wählen.</li><li>Auf beiden Handys die Live-Kamera starten, bevor der Springer losläuft. Beide Handys im Vordergrund lassen.</li></ul>'
   + '<div class="row"><button type="button" class="btn sm" id="lkHang">Verbindung trennen</button></div></div>'
   + '<p id="lkMsg" class="small lkmsg" role="status"></p>'
   + '<div class="row" style="justify-content:flex-end;margin-top:6px"><button type="button" class="btn" id="lkClose">Schließen</button></div>';
-function openLinkDialog(view) {
-  if (view) LK.view = view;
+function openLinkDialog() {
   const root = $('modalRoot'); root.innerHTML = '';
   const m = document.createElement('div'), box = document.createElement('div'); m.className = 'modal';
   box.className = 'box linkbox'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', 'Zweites Handy verbinden'); box.innerHTML = LK_HTML; m.appendChild(box); root.appendChild(m);
   const onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); dlg.close(); } };
   const dlg = LK.dlg = { box, close() { document.removeEventListener('keydown', onKey, true); if (m.parentNode === root) root.innerHTML = ''; if (LK.dlg === dlg) LK.dlg = null; } };
   document.addEventListener('keydown', onKey, true); m.addEventListener('click', ev => { if (ev.target === m) dlg.close(); });
-  const q = id => box.querySelector('#' + id), shareOk = typeof navigator.share === 'function';
-  [['lkUrl', 'lkCopy', 'lkShare'], ['lkUrl2', 'lkCopy2', 'lkShare2'], ['lkUrl3', 'lkCopy3', 'lkShare3']].forEach(([u, c, sh]) => {
-    q(c).onclick = async () => { const el = q(u); try { await navigator.clipboard.writeText(el.value); toast('Link kopiert.'); } catch (e) { el.focus(); el.select(); toast('Link markiert. Jetzt kopieren.'); } };
-    q(sh).hidden = !shareOk; q(sh).onclick = () => { navigator.share({ title: 'Zonenweitsprung AI', text: 'Zweite Kamera verbinden', url: q(u).value }).catch(() => { }); };
-  });
-  q('lkPaste').onclick = async () => { try { q('lkAns').value = await navigator.clipboard.readText(); q('lkAns').dispatchEvent(new Event('input')); } catch (e) { setLkMsg('Einfügen ist hier nicht erlaubt. Das Feld lange antippen und „Einfügen“ wählen.', 'bad'); } };
-  q('lkGo').onclick = () => submitAnswer(q('lkAns').value);
-  q('lkAns').addEventListener('input', () => { if (ZW.linkParse(q('lkAns').value)) submitAnswer(q('lkAns').value); });
-  q('lkHang').onclick = () => { if (LK.link) LK.link.close(); LK.inbox = []; linkChip(); renderPeer(); dlg.close(); toast('Verbindung getrennt.'); };
+  const q = id => box.querySelector('#' + id);
+  q('lkCopy').onclick = async () => { const el = q('lkUrl'); try { await navigator.clipboard.writeText(el.value); toast('Link kopiert.'); } catch (e) { el.focus(); el.select(); toast('Link markiert. Jetzt kopieren.'); } };
+  q('lkShare').hidden = typeof navigator.share !== 'function'; q('lkShare').onclick = () => { navigator.share({ title: 'Zonenweitsprung AI', text: 'Zweite Kamera verbinden (Code ' + ZW.relayFormat(LK.code) + ')', url: q('lkUrl').value }).catch(() => { }); };
+  const go = () => { const c = ZW.relayParse(q('lkIn').value); if (!c) return setLkMsg('Der Code hat 8 Zeichen, zum Beispiel KC9Z-BC9D. Er enthält keine 0, O, 1, I oder L.', 'bad'); joinRoom(c, 'join'); };
+  q('lkJoin').onclick = go; q('lkIn').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); go(); } });
+  q('lkIn').addEventListener('input', () => { if (ZW.relayParse(q('lkIn').value) && /[#=]/.test(q('lkIn').value)) go(); });
+  q('lkNew').onclick = () => joinRoom(ZW.relayNewCode(), 'main');
+  q('lkHang').onclick = () => { if (LK.link) LK.link.close(); roomForget(); LK.inbox = []; LK.code = ''; linkChip(); renderPeer(); dlg.close(); toast('Verbindung getrennt.'); };
   q('lkClose').onclick = () => dlg.close();
   renderLkDialog();
 }
 function renderLkDialog() {
-  const d = LK.dlg; if (!d) return; const q = id => d.box.querySelector('#' + id), l = LK.link, st = l ? l.state : 'idle', view = st === 'open' ? 'done' : LK.view;
-  ['Main', 'Join', 'Done', 'Recv'].forEach(n => { q('lk' + n).hidden = n.toLowerCase() !== view; });
-  const showQr = (urlId, qrId, url) => { if (q(urlId).value === url) return; q(urlId).value = url; const c = q(qrId); if (!c) return; try { ZW.qrDraw(c, url, { ecl: 'L', px: 7 }); c.hidden = false; } catch (e) { c.hidden = true; } };
-  q('lkBusy').hidden = !!LK.offerUrl; q('lkOffer').hidden = !LK.offerUrl; if (LK.offerUrl) showQr('lkUrl', 'lkQr', LK.offerUrl);
-  q('lkBusy2').hidden = !!LK.answerUrl; q('lkAnswer').hidden = !LK.answerUrl; if (LK.answerUrl) showQr('lkUrl2', 'lkQr2', LK.answerUrl);
-  q('lkRecvUrl').hidden = !(view === 'recv' && LK.answerUrl); if (LK.answerUrl) q('lkUrl3').value = LK.answerUrl;
-  q('lkWho').textContent = peerName(); const m = q('lkMsg'); m.textContent = LK.msg; m.className = 'small lkmsg ' + (LK.msgCls || '');
-}
-async function startMain() {
-  const l = newLink(); LK.role = 'main'; LK.view = 'main'; setLkMsg('', '');
-  try { const code = await l.createOffer(); if (l !== LK.link) return; LK.offerUrl = ZW.linkOfferUrl(code); listenAnswers(); setLkMsg('Warte auf die Antwort des zweiten Handys …', ''); }
-  catch (e) { setLkMsg(e.message || 'Die Verbindung konnte nicht vorbereitet werden.', 'bad'); }
-}
-async function submitAnswer(text) {
-  const l = LK.link, p = ZW.linkParse(text); if (l && (l.state === 'connecting' || l.state === 'open')) return; if (!l || l.state !== 'waiting') { setLkMsg('Es wartet gerade keine Verbindung auf eine Antwort. Bitte „Zweites Handy verbinden“ neu starten.', 'bad'); return; }
-  if (!p || p.kind !== 'answer') { setLkMsg('Das ist kein Antwort-Link. Er enthält „#za=“.', 'bad'); return; }
-  try { setLkMsg('Verbindung wird aufgebaut …', ''); await l.acceptAnswer(p.code); } catch (e) { setLkMsg(e.message || 'Die Antwort passt nicht.', 'bad'); }
-}
-/* Der Antwort-Link kann auch in einem neuen Tab desselben Browsers geöffnet werden. Dieser reicht die Antwort an den wartenden Tab weiter. */
-function listenAnswers() {
-  if (LK.bc) return; try { LK.bc = new BroadcastChannel('zw-link'); } catch (e) { return; }
-  LK.bc.onmessage = async ev => {
-    const d = ev.data; if (!d || d.k !== 'answer') return; const l = LK.link;
-    if (!l || l.state !== 'waiting' || LK.role !== 'main') return;
-    try { await l.acceptAnswer(d.code); LK.bc.postMessage({ k: 'ack', ok: true }); setLkMsg('Verbindung wird aufgebaut …', ''); } catch (e) { LK.bc.postMessage({ k: 'ack', ok: false, err: e.message }); setLkMsg(e.message, 'bad'); }
-  };
-}
-async function startJoin(code) {
-  const l = newLink(); LK.role = 'join'; openLinkDialog('join'); setLkMsg('', '');
-  try { const a = await l.acceptOffer(code); if (l !== LK.link) return; LK.answerUrl = ZW.linkAnswerUrl(a); setLkMsg('Jetzt den Antwort-Code am Hauptgerät scannen. Dort verbindet sich alles von selbst.', ''); }
-  catch (e) { setLkMsg((e && e.message) || 'Der Code ist ungültig.', 'bad'); }
-}
-function receiveAnswer(code) {
-  LK.role = 'recv'; LK.answerUrl = ZW.linkAnswerUrl(code); openLinkDialog('recv'); setLkMsg('Antwort wird an das Hauptgerät übergeben …', '');
-  let bc = null; try { bc = new BroadcastChannel('zw-link'); } catch (e) { /* */ }
-  if (!bc) { setLkMsg('Dieser Browser kann die Antwort nicht an ein anderes Fenster übergeben. Kopiere den Link und füge ihn im Fenster des Hauptgeräts ein.', 'bad'); return; }
-  let done = false; const send = () => bc.postMessage({ k: 'answer', code });
-  bc.onmessage = ev => { const d = ev.data; if (!d || d.k !== 'ack' || done) return; done = true; if (d.ok) { setLkMsg('Übergeben. Die Verbindung wird aufgebaut. Du kannst dieses Fenster schließen.', 'good'); setTimeout(() => { try { window.close(); } catch (e) { /* */ } }, 1500); } else setLkMsg((d.err || 'Die Antwort wurde nicht angenommen.') + ' Kopiere den Link und füge ihn im Fenster des Hauptgeräts ein.', 'bad'); };
-  send(); setTimeout(() => { if (!done) send(); }, 700);
-  setTimeout(() => { if (!done) setLkMsg('Auf diesem Gerät wartet keine Verbindung auf eine Antwort. Öffne diesen Link im selben Browser, in dem „Zweites Handy verbinden“ läuft. Oder kopiere den Link und füge ihn dort im Feld „Antwort“ ein.', 'bad'); }, 1900);
+  const d = LK.dlg; if (!d) return; const q = id => d.box.querySelector('#' + id), l = LK.link, st = l ? l.state : 'idle', done = st === 'open';
+  q('lkRoom').hidden = done; q('lkDone').hidden = !done; q('lkWho').textContent = peerName();
+  if (LK.code) {
+    q('lkCode').textContent = ZW.relayFormat(LK.code); const url = ZW.relayUrl(LK.code), main = LK.role === 'main';
+    if (q('lkUrl').value !== url) { q('lkUrl').value = url; try { ZW.qrDraw(q('lkQr'), url, { ecl: 'L', px: 7 }); q('lkQr').dataset.ok = '1'; } catch (e) { q('lkQr').dataset.ok = ''; } }
+    q('lkQr').hidden = !q('lkQr').dataset.ok || !main;
+    q('lkHow').textContent = main ? 'Auf dem zweiten Handy diese Seite öffnen und den QR-Code scannen oder den Code eintippen. Oder den Link dorthin schicken. Das geht in jedem Netz, auch mit Mobilfunk.' : 'Dieses Handy ist dem Raum beigetreten. Sobald das Hauptgerät da ist, verbinden sich beide von selbst.';
+    q('lkStat').textContent = { connecting: 'Verbinde mit dem Vermittler …', waiting: main ? 'Warte auf das zweite Handy …' : 'Warte auf das Hauptgerät …', lost: 'Verbindung unterbrochen. Neuer Versuch läuft …', failed: 'Keine Verbindung zum Vermittler.' }[st] || '';
+  } else { q('lkCode').textContent = ''; q('lkHow').textContent = 'Code wird erstellt …'; q('lkStat').textContent = ''; q('lkQr').hidden = true; q('lkUrl').value = ''; }
+  const m = q('lkMsg'); m.textContent = LK.msg; m.className = 'small lkmsg ' + (LK.msgCls || '');
 }
 function handleLinkHash() {
-  const p = ZW.linkParse(location.hash); if (!p) return;
-  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* */ }
-  if (p.kind === 'offer') startJoin(p.code); else receiveAnswer(p.code);
+  const h = location.hash || '', strip = () => { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* */ } };
+  if (/zr=/.test(h)) { const c = ZW.relayParse(h); strip(); openLinkDialog(); if (c) joinRoom(c, 'join'); else setLkMsg('Dieser Link enthält keinen gültigen Code. Bitte am Hauptgerät einen neuen erstellen.', 'bad'); return; }
+  if (ZW.linkParse(h)) { strip(); toast('Dieser Link gehört zur alten Verbindungsart. Bitte am Hauptgerät „Zweites Handy verbinden“ neu starten.', 8000); return; }
+  const s = roomSaved(); if (s) joinRoom(s.code, s.role === 'join' ? 'join' : s.role === 'main' ? 'main' : 'auto');
 }
-$('btnLink').onclick = () => { const l = LK.link; if (l && l.state === 'open') return openLinkDialog('done'); openLinkDialog('main'); startMain(); };
-$('linkChip').onclick = () => openLinkDialog(LK.link && LK.link.state === 'open' ? 'done' : LK.view);
-$('cfgStun').addEventListener('change', () => { cfg.stun = $('cfgStun').checked; persist(); });
+$('btnLink').onclick = () => { const l = LK.link, st = l ? l.state : 'idle'; openLinkDialog(); if (!l || st === 'idle' || st === 'closed') joinRoom(ZW.relayNewCode(), 'main'); else if (st === 'failed') joinRoom(LK.code, LK.role); };
+$('linkChip').onclick = () => { const l = LK.link; openLinkDialog(); if (l && l.state === 'failed') joinRoom(LK.code, LK.role); };
+$('cfgZoneAuto').addEventListener('change', () => { cfg.zoneAuto = $('cfgZoneAuto').checked; persist(); });
+$('cfgBroker').addEventListener('change', () => { const v = $('cfgBroker').value.trim(); if (v && !BROKER_OK.test(v)) { toast('Die Adresse muss mit wss:// beginnen.'); $('cfgBroker').value = cfg.broker || ''; return; } cfg.broker = v; persist(); toast(v ? 'Eigener Vermittler gespeichert. Gilt ab der nächsten Verbindung.' : 'Standard-Vermittler.'); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && LK.link && LK.link.poke) LK.link.poke(); });
 
 /* ------------------------------------------------------------------ Testlauf auf dem Gerät */
 $('btnSelf').onclick = async () => {

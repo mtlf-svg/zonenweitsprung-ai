@@ -1,7 +1,7 @@
 // Baut dist/fragment.html (für Artifact) und dist/standalone.html (eigenständig, für lokale Tests und Download)
 const fs = require('fs'), path = require('path');
 const rd = f => fs.readFileSync(path.join(__dirname, 'src', f), 'utf8');
-const js = ['core.js', 'zone.js', 'synth.js', 'link.js', 'qr.js', 'app.js'].map(rd).join('\n;\n');
+const js = ['core.js', 'zone.js', 'synth.js', 'link.js', 'relay.js', 'qr.js', 'app.js'].map(rd).join('\n;\n');
 if (/<\/script/i.test(js)) throw new Error('</script im JS');
 const css = rd('app.css'), body = rd('app.body.html');
 const head = rd('head.html').replace('<!--APP_CSS-->', () => css);   // Kopfbereich mit Titel, Metadaten, Schriften und den Stilen

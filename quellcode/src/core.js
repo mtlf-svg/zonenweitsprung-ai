@@ -417,7 +417,7 @@ function detectEvents(tr, fps, personH) {
 /* -------------------------------------------------------------- Abdruck-Suche */
 function findImprint(p) {
   const res = p.res, nx = Math.ceil((p.x1 - p.x0) / res), ny = Math.ceil((p.y1 - p.y0) / res), n = nx * ny;
-  const L = new Float32Array(n), valid = new Uint8Array(n); let occl = 0, nOut = 0, shadowSuppressed = 0;
+  const L = new Float32Array(n), valid = new Uint8Array(n), Uc = p.Ud ? new Float32Array(n) : null; let occl = 0, nOut = 0, shadowSuppressed = 0;
   const Hi = p.Hi, w = p.w, h = p.h, dx = p.shift[0], dy = p.shift[1];
   for (let j = 0; j < ny; j++) {
     const Y = p.y0 + (j + 0.5) * res;
@@ -430,6 +430,7 @@ function findImprint(p) {
       const o = j * nx + i;
       if (p.excl && p.excl[((qy | 0) >> 1) * p.exW + ((qx | 0) >> 1)]) { occl++; continue; }
       L[o] = Math.log(bilin(p.Ya, w, h, qx, qy) + 10) - Math.log(bilin(p.Yb, w, h, px, py) + 10);
+      if (Uc) Uc[o] = bilin(p.Ud, w, h, qx, qy);
       // Bewegte Schatten verändern sich zwischen freien Nachher-Frames;
       // ein echter Sandabdruck bleibt im registrierten Bodenbereich dagegen stabil.
       if (p.temporal && L[o] < -0.015 && bilin(p.temporal, w, h, qx, qy) > (p.shadowMotionThr || 14)) {
@@ -472,11 +473,26 @@ function findImprint(p) {
     comps.push({ id: c, cells: cc.area[c], areaCm2: area, ix0: cc.x0[c], ix1: cc.x1[c], iy0: cc.y0[c], iy1: cc.y1[c],
       cx: p.x0 + (cc.sx[c] / cc.area[c] + 0.5) * res, cy: p.y0 + (cc.sy[c] / cc.area[c] + 0.5) * res });
   }
+  // Form-Plausibilitätsprüfung (aus deinen GitHub-Änderungen übernommen): Ein Fußabdruck ist ein begrenzter, kompakter
+  // Bodenkontakt. Große, flächige oder extrem langgezogene Flächen (Schattenkanten) werden als "ungewöhnlich geformt" markiert.
+  // finish() lässt sie weg, solange ein normal geformter Kandidat zu den Füßen aus dem Video passt. Sonst bleiben sie im Rennen
+  // (z. B. großer Abdruck einer Sitzlandung), damit die echte Landung nicht verloren geht.
+  let shadowShapeSuppressed = 0;
+  if (!p.noShapeFilter) for (let k = comps.length - 1; k >= 0; k--) {
+    const c = comps[k];
+    const spanX = (c.ix1 - c.ix0 + 1) * res * 100;
+    const spanY = (c.iy1 - c.iy0 + 1) * res * 100;
+    const longSide = Math.max(spanX, spanY), shortSide = Math.max(1, Math.min(spanX, spanY));
+    const aspect = longSide / shortSide;
+    const footprintLike = c.areaCm2 <= 700 && longSide <= 65 && shortSide >= 3 && aspect <= 5.5;
+    if (!footprintLike) { c.shapeOdd = true; shadowShapeSuppressed++; }
+  }
   for (const c of comps) {
-    const cols = new Int32Array(nx); let sumD = 0;
+    const cols = new Int32Array(nx); let sumD = 0, sumU = 0, sumL = 0;
     for (let j = c.iy0; j <= c.iy1; j++) for (let i = c.ix0; i <= c.ix1; i++) {
-      const o = j * nx + i; if (cc.labels[o] === c.id) { cols[i]++; sumD += D[o]; }
+      const o = j * nx + i; if (cc.labels[o] === c.id) { cols[i]++; sumD += D[o]; sumL += L[o]; if (Uc) sumU += Uc[o]; }
     }
+    c.uMean = Uc ? sumU / c.cells : 0; c.lMean = sumL / c.cells;
     let acc = 0, ic = c.ix0; const lim = Math.max(1, 0.015 * c.cells);
     for (let i = c.ix0; i <= c.ix1; i++) { acc += cols[i]; if (acc >= lim) { ic = i; break; } }
     c.minX = p.x0 + ic * res; c.maxX = p.x0 + (c.ix1 + 1) * res;
@@ -488,7 +504,16 @@ function findImprint(p) {
     c.snr = (sumD / c.cells) / Math.max(sigma, 1e-4);
     c.contrast = sumD / c.cells;
   }
-  return { ok: true, nx, ny, x0: p.x0, y0: p.y0, res, mask, labels: cc.labels, comps, sigma, thr, validFrac: vals.length * 4 / n, occludedCells: occl, outCells: nOut, nCells: n, shadowSuppressed };
+  /* Schattenflächen: sehr große, stark abgedunkelte Flächen, auffallend dunkler als die übrigen Flächen, oder bläulich abgedunkelte Flächen
+     (Schatten im Himmelslicht wird bläulicher, ein Sandabdruck dagegen nie). Ein Abdruck wird nur bei Flächen ab Fußgröße so bewertet. */
+  for (const c of comps) {
+    const others = comps.filter(o => o !== c && o.areaCm2 < 1500).map(o => o.contrast).sort((a, b) => a - b), medO = others.length ? others[others.length >> 1] : 0;
+    const big = c.areaCm2 > 2200 && c.contrast > 0.22 && c.lMean < 0;
+    const dark = c.areaCm2 > 600 && c.contrast > 0.30 && c.lMean < 0 && medO > 0 && c.contrast > 2 * medO;
+    const blue = Uc && c.areaCm2 > 600 && c.contrast > 0.18 && c.lMean < -0.15 && c.uMean > 0.07;
+    c.shadowLike = !!(big || dark || blue); c.shadowWhy = big ? 'gross' : dark ? 'dunkel' : blue ? 'blau' : '';
+  }
+  return { ok: true, nx, ny, x0: p.x0, y0: p.y0, res, mask, labels: cc.labels, comps, sigma, thr, validFrac: vals.length * 4 / n, occludedCells: occl, outCells: nOut, nCells: n, shadowSuppressed, shadowShapeSuppressed };
 }
 
 /* ------------------------------------------------ Eckpunkt-Verfeinerung (Unterpixel) */
@@ -805,7 +830,7 @@ class Analyzer {
     if (moving >= 2) this.notes.push({ level: 'warn', text: 'Im Referenzbild (Anfang der Aufnahme) war schon Bewegung. Aufnahme mit leerer Grube beginnen.' });
     this.bgY = this._lumaFull(bg, new Float32Array(N));
     this.bgBuf = null;
-    this._adjustCal();
+    this._adjustCal(); this._groundMask(); if (this.o.noTintShadow) this.gOK = null;
     this.ready = true;
   }
   _adjustCal() {
@@ -822,27 +847,87 @@ class Analyzer {
     if (s.n === 0) this.notes.push({ level: 'info', text: 'Kamera-Verschiebung gegenüber der Kalibrierung konnte nicht geprüft werden (keine Referenzpunkte sichtbar).' });
     else if (Math.hypot(s.dx, s.dy) > 3) this.notes.push({ level: 'warn', text: 'Die Kamera hat sich seit der Kalibrierung um ca. ' + Math.hypot(s.dx, s.dy).toFixed(0) + ' Pixel bewegt. Es wurde korrigiert; bei großer Verschiebung bitte neu kalibrieren.' });
   }
+  /* Bildpunkte, die auf dem Boden rund um Spur und Grube liegen (Rückprojektion auf die Bodenebene). Nur dort kann ein Schatten liegen:
+     Körperteile über etwa 0,5 m Höhe landen bei der Rückprojektion weit außerhalb der Spur und gelten nie als Schatten. */
+  _groundMask() {
+    const cal = this.cal, tw = this.tw, th = this.th, H = cal.H, g = this.gOK = new Uint8Array(tw * th);
+    const xs = cal.worldPts.map(p => p[0]), ys = cal.worldPts.map(p => p[1]);
+    const X0 = Math.min(...xs) - 6, X1 = Math.max(...xs) + 6, Y0 = Math.min(...ys) - 2.6, Y1 = Math.max(...ys) + 2.6;
+    const c = applyH(H, cal.imgPts.reduce((a, p) => a + p[0], 0) / 4, cal.imgPts.reduce((a, p) => a + p[1], 0) / 4);
+    const wc = H[6] * (cal.imgPts.reduce((a, p) => a + p[0], 0) / 4) + H[7] * (cal.imgPts.reduce((a, p) => a + p[1], 0) / 4) + H[8];
+    for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) {
+      const px = 2 * x + 1, py = 2 * y + 1, w = H[6] * px + H[7] * py + H[8];
+      if (w * wc <= 0 || Math.abs(w) < 1e-9) continue;
+      const X = (H[0] * px + H[1] * py + H[2]) / w, Y = (H[3] * px + H[4] * py + H[5]) / w;
+      if (X >= X0 && X <= X1 && Y >= Y0 && Y <= Y1) g[y * tw + x] = 1;
+    }
+  }
   _fg(F, mask, noMorph) {
     const bg = this.bgF, tw = this.tw, th = this.th, t = tw * th;
     const ratios = [];
     for (let y = 3; y < th; y += 7) for (let x = 3; x < tw; x += 7) { const o = y * tw + x; if (bg.Y[o] > 30) ratios.push(F.Y[o] / bg.Y[o]); }
     const g = clamp(ratios.length ? median(ratios) : 1, 0.6, 1.6), ig = 1 / g;
     const tY = this.thrY, tC = this.thrC;
+    if (!this._tc) { this._tc = new Uint8Array(t); this._tv = new Float32Array(t); }
+    const tc = this._tc, tv = this._tv, hist = new Int32Array(40); let nCand = 0; tc.fill(0);
     for (let o = 0; o < t; o++) {
       const by = bg.Y[o], dY = F.Y[o] * ig - by;
       const dCr = F.Cr[o] * ig - bg.Cr[o], dCb = F.Cb[o] * ig - bg.Cb[o];
       const dC = Math.sqrt(dCr * dCr + dCb * dCb);
       let fg = Math.abs(dY) > tY || dC > tC;
       if (fg && dY < 0) {
-        // Schatten: dunkler, aber gleiche Farbart (normiert auf Helligkeit)
+        // Schatten: dunkler, aber gleiche Farbart (normiert auf Helligkeit). Die erlaubte Farbverschiebung wächst mit der Abdunkelung
+        // (bei kräftigen Farben, z. B. roter Anlauf, ändert sich die Farbe in absoluten Werten stärker).
         const ratio = (F.Y[o] * ig) / Math.max(by, 1);
         if (ratio > 0.3 && ratio < 0.97) {
-          const yy = Math.max(F.Y[o] * ig, 1);
+          const yy = Math.max(F.Y[o] * ig, 1), bc = Math.hypot(bg.Cr[o], bg.Cb[o]);
           const cn = Math.hypot(F.Cr[o] * ig / yy - bg.Cr[o] / Math.max(by, 1), F.Cb[o] * ig / yy - bg.Cb[o] / Math.max(by, 1));
-          if (cn < 0.07 && dC < tC * 2.2) fg = false;
+          if (cn < 0.07 && dC < tC * 2.2 + 1.15 * (1 - ratio) * bc) fg = false;
+          else if (ratio < 0.9 && this.gOK && this.gOK[o]) {
+            // Schatten im Himmelslicht wird bläulicher (Farbton verschiebt sich zu Blau, nie zu Rot). Nur auf dem Boden, und nur dann,
+            // wenn die Kandidaten dieses Bildes einen gemeinsamen Farbton haben (siehe unten); graue Kleidung hat keinen.
+            const Rb = by + bg.Cr[o], Bb = by + bg.Cb[o], Gb = (by - 0.299 * Rb - 0.114 * Bb) / 0.587;
+            const Rf = F.Y[o] * ig + F.Cr[o] * ig, Bf = F.Y[o] * ig + F.Cb[o] * ig, Gf = (F.Y[o] * ig - 0.299 * Rf - 0.114 * Bf) / 0.587;
+            if (Rb > 25 && Gb > 25 && Bb > 25 && Rf > 6 && Gf > 6 && Bf > 6) {
+              const rR = Rf / Rb, rG = Gf / Gb, rB = Bf / Bb;
+              if (rR < 1.03 && rG < 1.03 && rB < 1.05) {
+                const u = Math.log(rB / rR), v = Math.log(rG / rR);
+                if (u > -0.05 && u < 0.9 * (1 - ratio) + 0.05 && v > -0.06 && v < u + 0.05) {
+                  const cv = u / (1 - ratio), bi = clamp(Math.floor((cv + 0.2) / 0.04), 0, 39);
+                  tc[o] = 1; tv[o] = cv; hist[bi]++; nCand++;
+                }
+              }
+            }
+          }
         }
       }
       mask[o] = fg ? 1 : 0;
+    }
+    // Bläulicher Schatten nur anerkennen, wenn die Kandidaten dieses Bildes einen gemeinsamen Farbton haben: Ein Schatten hat über
+    // seine ganze Fläche dasselbe Verhältnis (bläuliche Verschiebung zu Abdunkelung), Kleidung und Haut streuen breit.
+    if (nCand >= 60) {
+      let best = 0, bi = 0;
+      for (let i = 0; i + 4 < 40; i++) { const sm = hist[i] + hist[i + 1] + hist[i + 2] + hist[i + 3] + hist[i + 4]; if (sm > best) { best = sm; bi = i; } }
+      if (best >= 60 && best >= 0.6 * nCand) {
+        const c0 = (bi + 2.5) * 0.04 - 0.2;
+        if (!this._tk) this._tk = new Uint8Array(t);
+        const tk = this._tk; tk.fill(0);
+        for (let o = 0; o < t; o++) if (tc[o] && Math.abs(tv[o] - c0) <= 0.13) tk[o] = 1;
+        // Ein Schatten liegt neben dem Körper und berührt ihn nur an den Füßen. Eine Fläche, die ringsum an Körperpunkte grenzt
+        // (z. B. graue Hose über dem Boden), ist keiner und bleibt Vordergrund.
+        const cc = labelCC(tk, tw, th, true), nB = new Int32Array(cc.count + 1), nG = new Int32Array(cc.count + 1);
+        for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) {
+          const o = y * tw + x, l = cc.labels[o]; if (!l) continue;
+          const nb = [x > 0 ? o - 1 : -1, x < tw - 1 ? o + 1 : -1, y > 0 ? o - tw : -1, y < th - 1 ? o + tw : -1];
+          for (const q of nb) { if (q < 0 || tk[q]) continue; if (mask[q]) nB[l]++; else nG[l]++; }
+        }
+        if (this.o.tintStats) for (let l = 1; l <= cc.count; l++) if (cc.area[l] >= 15) this.o.tintStats.push(['comp', this.n, cc.area[l], +(nB[l] / (nB[l] + nG[l] + 1)).toFixed(2)]);
+        let nFg = 0; for (let o = 0; o < t; o++) nFg += mask[o];
+        // Schattenfläche: wenig Kontakt zum Körper, oder groß im Vergleich zum Vordergrund (ein Schatten ist eine Fläche, Kleidung ein kleiner Streifen)
+        const isSh = l => nB[l] <= 0.6 * (nB[l] + nG[l] + 1) || (cc.area[l] >= 0.15 * nFg && nB[l] <= 0.8 * (nB[l] + nG[l] + 1));
+        for (let o = 0; o < t; o++) { const l = cc.labels[o]; if (l && isSh(l)) mask[o] = 0; }
+        this.tintFrames = (this.tintFrames || 0) + 1;
+      }
     }
     if (noMorph) return g;
     erode3(mask, tw, th, this.m2); dilate3(this.m2, tw, th, this.m3);
@@ -998,6 +1083,16 @@ class Analyzer {
     }
     if (exAny) { const e2 = new Uint8Array(excl.length), e3 = new Uint8Array(excl.length); dilate3(excl, tw, th, e2); dilate3(e2, tw, th, e3); dilate3(e3, tw, th, excl); }
     const afterRGBA = sel[sel.length - 1].rgba;
+    // Blauverschiebung (log B/R) nachher gegen vorher, geglättet: Schatten im Himmelslicht wird bläulicher, ein Sandabdruck nicht.
+    const Ud = new Float32Array(N);
+    {
+      const bgc = this.bgRGBA, nS = sel.length;
+      for (let p = 0, o = 0; p < N; p++, o += 4) {
+        let rS = 0, bS = 0; for (let k = 0; k < nS; k++) { rS += sel[k].rgba[o]; bS += sel[k].rgba[o + 2]; }
+        Ud[p] = Math.log((bS / nS + 8) / (rS / nS + 8)) - Math.log((bgc[o + 2] + 8) / (bgc[o] + 8));
+      }
+      const tmpU = new Float32Array(N), outU = new Float32Array(N); boxBlur(Ud, w, h, 2, outU, tmpU); Ud.set(outU);
+    }
 
     // Registrierung vorher/nachher
     let shift = [0, 0], shiftOk = false, camSpread = 0;
@@ -1013,12 +1108,15 @@ class Analyzer {
     const xs = cal.worldPts.map(p => p[0]), ys = cal.worldPts.map(p => p[1]), xLine = cal.xLine || 0;
     const gx0 = xLine - 0.3, gx1 = Math.max(...xs) + 1.0, gy0 = Math.min(...ys) - 0.5, gy1 = Math.max(...ys) + 0.5;
     let rr = 0.01; while ((gx1 - gx0) / rr * (gy1 - gy0) / rr > 650000) rr *= 1.5;
-    const imp = findImprint({ Yb: this.bgY, Ya, temporal, shadowMotionThr: 14, w, h, excl, exW: tw, Hi: cal.Hi, shift, x0: gx0, x1: gx1, y0: gy0, y1: gy1, res: rr,
+    const imp = findImprint({ Yb: this.bgY, Ya, Ud, temporal, shadowMotionThr: 14, noShapeFilter: !!this.o.noShapeFilter, w, h, excl, exW: tw, Hi: cal.Hi, shift, x0: gx0, x1: gx1, y0: gy0, y1: gy1, res: rr,
       kSigma: o.kSigma || 5, minAbs: o.minAbs || 0.03, minAreaCm2: o.minAreaCm2 || 30 });
     res.afterRGBA = afterRGBA; res.beforeRGBA = this.bgRGBA;
     if (!imp.ok) { res.status = 'unreliable'; note('error', 'Der Sandbereich ist im Bild nicht sichtbar. Die Grube muss vollständig im Bild liegen.'); return res; }
     res.imprint = { nx: imp.nx, ny: imp.ny, x0: imp.x0, y0: imp.y0, res: imp.res, mask: imp.mask, labels: imp.labels, sigma: imp.sigma, thr: imp.thr };
-    const comps = imp.comps.filter(c => c.cx > xLine + 0.05);
+    const comps = imp.comps.filter(c => c.cx > xLine + 0.05 && !c.shadowLike);
+    const shadowDropped = imp.comps.filter(c => c.cx > xLine + 0.05 && c.shadowLike);
+    res.shadowDropped = shadowDropped.map(c => ({ minX: c.minX, maxX: c.maxX, areaCm2: c.areaCm2, contrast: c.contrast, why: c.shadowWhy }));
+    if (shadowDropped.length) note('info', 'Eine große, dunkle Fläche im Sand (' + shadowDropped.map(c => (c.areaCm2 / 1e4).toFixed(1) + ' m²').join(', ') + ') wurde als Schatten gewertet und nicht als Abdruck.');
     res.imgW = w; res.imgH = h; res.evidence = ev.evidence;
     res.contacts = comps.map(c => ({ id: c.id, minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, yAtMin: c.yAtMin, cx: c.cx, cy: c.cy, areaCm2: c.areaCm2, snr: c.snr }));
     if (!comps.length) { res.status = 'noimprint'; note('error', 'Es wurde kein Abdruck im Sand gefunden. Möglicherweise ist der Kontrast zu gering oder die Landung nicht im Bild.'); return res; }
@@ -1030,6 +1128,10 @@ class Analyzer {
     };
     const fLo = Elo - 0.05, fHi = Ehi + 0.05, fLen = Math.max(0.15, fHi - fLo);
     const ovl = c => Math.max(0, Math.min(c.maxX, fHi) - Math.max(c.minX, fLo));
+    if (comps.some(c => c.shapeOdd)) {
+      const fits = c => ovl(c) >= 0.5 * Math.min(c.maxX - c.minX, fLen) && Math.abs(c.cy - E[1]) < 1.6;
+      if (comps.some(c => !c.shapeOdd && fits(c))) { let n = 0; for (let k = comps.length - 1; k >= 0; k--) if (comps[k].shapeOdd) { comps.splice(k, 1); n++; } res.shapeDropped = n; }
+    }
     let grp = comps.filter(c => ovl(c) >= 0.5 * Math.min(c.maxX - c.minX, fLen) && Math.abs(c.cy - E[1]) < 1.6);
     let farFromFoot = false;
     if (!grp.length) {
@@ -1075,6 +1177,7 @@ class Analyzer {
     if (chosen.areaCm2 < 120) sPlaus = Math.max(sPlaus, 0.04 + (120 - chosen.areaCm2) / 120 * 0.06); // nur Bruchstück erkannt: Rand kann weiter vorn liegen
     if (chLen > 0.9) sPlaus = Math.max(sPlaus, 0.2 * (chLen - 0.9) + 0.05);
     if (o.mode !== 'nearest' && first.minX - nearest.minX > 0.5) sPlaus = Math.max(sPlaus, 0.15);
+    if (shadowDropped.some(c => c.minX < chosen.minX - 0.1)) { sPlaus = Math.max(sPlaus, 0.06); note('warn', 'Die dunkle Fläche lag vor dem gewählten Abdruck. Sie wurde als Schatten gewertet; bitte im Ergebnisbild prüfen, dass dort kein Abdruck war.'); }
     if (o.mode !== 'nearest' && chosen.areaCm2 > 700) sPlaus = Math.max(sPlaus, 0.12); // Fläche größer als zwei Füße: vermutlich Gesäß oder Hände, nicht der erste Bodenkontakt
     const parts = { geometrie: mc.sx, kante: sEdge, referenz: sRes, kamera: sCam, kontrast: sContrast, raster: sSampling, plausibilitaet: sPlaus };
     let var_ = 0; for (const k in parts) var_ += parts[k] * parts[k];

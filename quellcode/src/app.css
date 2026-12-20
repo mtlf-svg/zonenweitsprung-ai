@@ -137,5 +137,5 @@ td.num, th.num { text-align: right; } td .fl { margin-top: 4px; }
 .qr { display: block; width: min(100%, 250px); height: auto; margin: 6px auto 10px; border-radius: 8px; background: #fff; image-rendering: pixelated; }
 .linkbox .lkurl { flex: 1 1 140px; min-width: 0; height: 40px; border-radius: 10px; border: 1.5px solid var(--line); background: var(--surface); padding: 0 10px; font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--ink); }
 .linkbox textarea { min-height: 70px; } .linkbox hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
-.linkbox .lkmsg { min-height: 20px; margin-top: 10px; } .linkbox .lkmsg.bad { color: var(--bad); } .linkbox .lkmsg.good { color: var(--good); }
+.linkbox .lkcode { font: 700 28px/1.2 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .12em; text-align: center; margin: 4px 0 8px; user-select: all; } .linkbox .lkmsg { min-height: 20px; margin-top: 10px; } .linkbox .lkmsg.bad { color: var(--bad); } .linkbox .lkmsg.good { color: var(--good); }
 [hidden] { display: none !important; }
