@@ -899,6 +899,18 @@ function boxBlur(src, w, h, r, dst, tmp) {
   }
   return dst;
 }
+// Gleitender Median über gültige Zellen (Fenster (2r+1)^2): folgt Stufen und Rampen (Schattenränder), ohne daraus Rauigkeit zu machen
+function medBase(src, valid, w, h, r, out) {
+  const win = new Float32Array((2 * r + 1) * (2 * r + 1)), need = Math.ceil(0.5 * win.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = y * w + x; if (!valid[o]) { out[o] = 0; continue; }
+    let k = 0;
+    for (let j = Math.max(0, y - r); j <= Math.min(h - 1, y + r); j++) for (let i = Math.max(0, x - r), q = j * w + i; i <= Math.min(w - 1, x + r); i++, q++) if (valid[q]) win[k++] = src[q];
+    if (k < need) { out[o] = src[o]; continue; }
+    const sub = win.subarray(0, k); sub.sort(); out[o] = sub[k >> 1];
+  }
+  return out;
+}
 function erode3(m, w, h, out) {
   out.fill(0);
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
@@ -1118,7 +1130,7 @@ function detectEvents(tr, fps, personH) {
 /* -------------------------------------------------------------- Abdruck-Suche */
 function findImprint(p) {
   const res = p.res, nx = Math.ceil((p.x1 - p.x0) / res), ny = Math.ceil((p.y1 - p.y0) / res), n = nx * ny;
-  const L = new Float32Array(n), valid = new Uint8Array(n), Uc = p.Ud ? new Float32Array(n) : null; let occl = 0, nOut = 0, shadowSuppressed = 0;
+  const L = new Float32Array(n), Lb = new Float32Array(n), valid = new Uint8Array(n), Uc = p.Ud ? new Float32Array(n) : null; let occl = 0, nOut = 0, shadowSuppressed = 0;
   const Hi = p.Hi, w = p.w, h = p.h, dx = p.shift[0], dy = p.shift[1];
   for (let j = 0; j < ny; j++) {
     const Y = p.y0 + (j + 0.5) * res;
@@ -1130,7 +1142,8 @@ function findImprint(p) {
       if (px < 2 || py < 2 || px > w - 3 || py > h - 3 || qx < 2 || qy < 2 || qx > w - 3 || qy > h - 3) { nOut++; continue; }
       const o = j * nx + i;
       if (p.excl && p.excl[((qy | 0) >> 1) * p.exW + ((qx | 0) >> 1)]) { occl++; continue; }
-      L[o] = Math.log(bilin(p.Ya, w, h, qx, qy) + 10) - Math.log(bilin(p.Yb, w, h, px, py) + 10);
+      Lb[o] = Math.log(bilin(p.Yb, w, h, px, py) + 10);
+      L[o] = Math.log(bilin(p.Ya, w, h, qx, qy) + 10) - Lb[o];
       if (Uc) Uc[o] = bilin(p.Ud, w, h, qx, qy);
       // Bewegte Schatten verändern sich zwischen freien Nachher-Frames;
       // ein echter Sandabdruck bleibt im registrierten Bodenbereich dagegen stabil.
@@ -1167,6 +1180,27 @@ function findImprint(p) {
   let mask = new Uint8Array(n);
   for (let o = 0; o < n; o++) mask[o] = valid[o] && D[o] > thr ? 1 : 0;
   const m2 = new Uint8Array(n); erode3(mask, nx, ny, m2); dilate3(m2, nx, ny, mask);
+  // Sandstruktur-Karten: Hochpass (Kantenlänge ca. 7 Zellen) des Log-Verhältnisses nachher/vorher (Hf) und des Vorher-Bildes (HfB).
+  const bn2 = new Float32Array(n), bd2 = new Float32Array(n), bb2 = new Float32Array(n), t2 = new Float32Array(n), Hf = new Float32Array(n), HfB = new Float32Array(n); let refS = 0, texCellsRemoved = 0;
+  {
+    const hn = new Float32Array(n), hd = new Float32Array(n), hb = new Float32Array(n);
+    for (let o = 0; o < n; o++) { hn[o] = valid[o] ? L[o] : 0; hd[o] = valid[o]; hb[o] = valid[o] ? Lb[o] : 0; }
+    boxBlur(hn, nx, ny, 3, bn2, t2); boxBlur(hd, nx, ny, 3, bd2, t2); boxBlur(hb, nx, ny, 3, bb2, t2);
+    const dm = new Uint8Array(n), dm2 = new Uint8Array(n); dilate3(mask, nx, ny, dm); dilate3(dm, nx, ny, dm2); const refv = [];
+    const mL = new Float32Array(n), mB = new Float32Array(n); medBase(L, valid, nx, ny, 3, mL); medBase(Lb, valid, nx, ny, 3, mB);
+    for (let o = 0; o < n; o++) if (valid[o] && bd2[o] > 0.3) { Hf[o] = L[o] - mL[o]; HfB[o] = Lb[o] - mB[o]; if (!dm2[o] && (o & 3) === 0) refv.push(Math.abs(Hf[o])); }
+    refS = refv.length > 200 ? 1.4826 * median(refv) : 0;
+    // Zellen-Ebene: Wo die Sandstruktur im Vorher-Bild klar sichtbar ist, aber nachher fast unverändert (nur abgedunkelt) bleibt,
+    // ist es Schatten, auch wenn er am Abdruck klebt. Diese Zellen verlassen die Maske. Ränder (Halbschatten) bleiben, werden aber
+    // durch das Öffnen als dünne Streifen entfernt.
+    if (!p.noTexCells && refS > 0) {
+      const q1 = new Float32Array(n), q2 = new Float32Array(n), a1 = new Float32Array(n), a2 = new Float32Array(n), rm = new Uint8Array(n), thr2 = 6.25 * refS * refS;
+      for (let o = 0; o < n; o++) if (valid[o] && bd2[o] > 0.3) { q1[o] = Hf[o] * Hf[o]; q2[o] = HfB[o] * HfB[o]; }
+      boxBlur(q1, nx, ny, 4, a1, t2); boxBlur(q2, nx, ny, 4, a2, t2);
+      for (let o = 0; o < n; o++) if (mask[o] && a2[o] > thr2 && a1[o] < 0.25 * a2[o]) { rm[o] = 1; texCellsRemoved++; }
+      if (texCellsRemoved) { for (let o = 0; o < n; o++) if (rm[o]) mask[o] = 0; const m3 = new Uint8Array(n); erode3(mask, nx, ny, m3); dilate3(m3, nx, ny, mask); }
+    }
+  }
   const cc = labelCC(mask, nx, ny, true), cellCm2 = (res * 100) * (res * 100), comps = [];
   const colCounts = [];
   for (let c = 1; c <= cc.count; c++) {
@@ -1188,25 +1222,25 @@ function findImprint(p) {
     const footprintLike = c.areaCm2 <= 700 && longSide <= 65 && shortSide >= 3 && aspect <= 5.5;
     if (!footprintLike) { c.shapeOdd = true; shadowShapeSuppressed++; }
   }
-  // Sandstruktur: Ein Abdruck verschiebt Körner, das Verhältnis nachher/vorher wird dort "rau". Ein Schatten dunkelt nur
-  // gleichmäßig ab (glatt, bis auf Kamerarauschen). Rauigkeit = Hochpass des Log-Verhältnisses im Inneren der Fläche,
-  // geteilt durch dieselbe Größe auf ungestörtem Boden. Dient als Beleg, nicht als alleiniges Urteil.
+  // Sandstruktur je Fläche (Karten Hf, HfB und Referenz refS stehen weiter oben): Ein Abdruck verschiebt Körner, die Textur ändert
+  // sich; ein Schatten dunkelt nur ab (Textur bleibt, höchstens schwächer). Dient als Beleg, nicht als alleiniges Urteil.
   {
-    const hn = new Float32Array(n), hd = new Float32Array(n), bn2 = new Float32Array(n), bd2 = new Float32Array(n), t2 = new Float32Array(n), Hf = new Float32Array(n), r3 = 3;
-    for (let o = 0; o < n; o++) { hn[o] = valid[o] ? L[o] : 0; hd[o] = valid[o]; }
-    boxBlur(hn, nx, ny, r3, bn2, t2); boxBlur(hd, nx, ny, r3, bd2, t2);
-    const dm = new Uint8Array(n); dilate3(mask, nx, ny, dm); const dm2 = new Uint8Array(n); dilate3(dm, nx, ny, dm2); const refv = [];
-    for (let o = 0; o < n; o++) if (valid[o] && bd2[o] > 0.3) { Hf[o] = L[o] - bn2[o] / bd2[o]; if (!dm2[o] && (o & 3) === 0) refv.push(Math.abs(Hf[o])); }
-    const refS = refv.length > 200 ? 1.4826 * median(refv) : 0;
     const e1 = new Uint8Array(n), e2 = new Uint8Array(n), e3 = new Uint8Array(n); erode3(mask, nx, ny, e1); erode3(e1, nx, ny, e2); erode3(e2, nx, ny, e3); // nur tiefes Inneres, Ränder (Halbschatten, Kanten) zählen nicht
     for (const c of comps) {
-      const av = [];
+      const av = [], avB = []; let sAB = 0, sAA = 0, sBB = 0;
       for (let j = Math.max(c.iy0, 1); j <= Math.min(c.iy1, ny - 2); j++) for (let i = Math.max(c.ix0, 1); i <= Math.min(c.ix1, nx - 2); i++) {
         const o = j * nx + i; if (cc.labels[o] !== c.id || !e3[o] || !valid[o] || bd2[o] <= 0.3) continue;
-        av.push(Math.abs(Hf[o]));
+        av.push(Math.abs(Hf[o])); avB.push(Math.abs(HfB[o])); { const ha = Hf[o] + HfB[o]; sAB += ha * HfB[o]; sAA += ha * ha; sBB += HfB[o] * HfB[o]; }
       }
       c.texN = av.length; c.texR = av.length >= 25 && refS > 0 ? 1.4826 * median(av) / refS : null;
-      c.smooth = c.texR != null && c.texN >= 100 && c.texR < 2.2; // glatt wie ein Schatten: nur Abdunkelung, keine verschobenen Körner
+      c.rho = av.length >= 60 && sAA > 0 && sBB > 0 ? sAB / Math.sqrt(sAA * sBB) : null; // Vorher/Nachher-Textur gleich (Schatten) oder neu gemischt (Abdruck)?
+      c.texB = avB.length >= 25 ? 1.4826 * median(avB) : null; c.texVis = c.texB != null && refS > 0 ? c.texB / refS : null; c.texRel = c.texB ? 1.4826 * median(av) / c.texB : null;
+      // Prüfbar nur, wenn die Sandstruktur im Vorher-Bild klar über dem Rauschen liegt (sonst unscharf/verwackelt/zu fern: kein Urteil).
+      // glatt = beide Merkmale sprechen für reine Abdunkelung (Rauigkeit klein UND im Verhältnis zur Sandstruktur klein); darf verworfen werden.
+      // verdächtig = nur ein Merkmal spricht dafür; führt nie zum Verwerfen, nur zur Warnung.
+      c.texOk = c.texVis != null && c.texVis >= 2.5 && c.texN >= 100 && c.texR != null && c.texRel != null && c.rho != null;
+      c.smooth = c.texOk && c.texR < 2.2 && c.texRel < 0.5;
+      c.suspect = c.texOk && c.texVis >= 3 && !c.smooth && (c.texRel < 0.6 || c.rho > 0.8);
     }
   }
   for (const c of comps) {
@@ -1235,7 +1269,7 @@ function findImprint(p) {
     const blue = Uc && c.areaCm2 > 600 && c.contrast > 0.18 && c.lMean < -0.15 && c.uMean > 0.07;
     c.shadowLike = !!(big || dark || blue); c.shadowWhy = big ? 'gross' : dark ? 'dunkel' : blue ? 'blau' : '';
   }
-  return { ok: true, nx, ny, x0: p.x0, y0: p.y0, res, mask, labels: cc.labels, comps, sigma, thr, validFrac: vals.length * 4 / n, occludedCells: occl, outCells: nOut, nCells: n, shadowSuppressed, shadowShapeSuppressed };
+  return { ok: true, nx, ny, x0: p.x0, y0: p.y0, res, mask, labels: cc.labels, comps, sigma, thr, validFrac: vals.length * 4 / n, occludedCells: occl, outCells: nOut, nCells: n, texCellsRemoved, shadowSuppressed, shadowShapeSuppressed };
 }
 
 /* ------------------------------------------------ Eckpunkt-Verfeinerung (Unterpixel) */
@@ -1830,17 +1864,18 @@ class Analyzer {
     const xs = cal.worldPts.map(p => p[0]), ys = cal.worldPts.map(p => p[1]), xLine = cal.xLine || 0;
     const gx0 = xLine - 0.3, gx1 = Math.max(...xs) + 1.0, gy0 = Math.min(...ys) - 0.5, gy1 = Math.max(...ys) + 0.5;
     let rr = 0.01; while ((gx1 - gx0) / rr * (gy1 - gy0) / rr > 650000) rr *= 1.5;
-    const imp = findImprint({ Yb: this.bgY, Ya, Ud, temporal, shadowMotionThr: 14, noShapeFilter: !!this.o.noShapeFilter, w, h, excl, exW: tw, Hi: cal.Hi, shift, x0: gx0, x1: gx1, y0: gy0, y1: gy1, res: rr,
+    const imp = findImprint({ Yb: this.bgY, Ya, Ud, temporal, shadowMotionThr: 14, noShapeFilter: !!this.o.noShapeFilter, noTexCells: !!this.o.noTexCells, w, h, excl, exW: tw, Hi: cal.Hi, shift, x0: gx0, x1: gx1, y0: gy0, y1: gy1, res: rr,
       kSigma: o.kSigma || 5, minAbs: o.minAbs || 0.03, minAreaCm2: o.minAreaCm2 || 30 });
     res.afterRGBA = afterRGBA; res.beforeRGBA = this.bgRGBA;
     if (!imp.ok) { res.status = 'unreliable'; note('error', 'Der Sandbereich ist im Bild nicht sichtbar. Die Grube muss vollständig im Bild liegen.'); return res; }
     res.imprint = { nx: imp.nx, ny: imp.ny, x0: imp.x0, y0: imp.y0, res: imp.res, mask: imp.mask, labels: imp.labels, sigma: imp.sigma, thr: imp.thr };
+    res.texCellsRemoved = imp.texCellsRemoved || 0;
     const comps = imp.comps.filter(c => c.cx > xLine + 0.05 && !c.shadowLike);
     const shadowDropped = imp.comps.filter(c => c.cx > xLine + 0.05 && c.shadowLike);
     res.shadowDropped = shadowDropped.map(c => ({ minX: c.minX, maxX: c.maxX, areaCm2: c.areaCm2, contrast: c.contrast, why: c.shadowWhy }));
     if (shadowDropped.length) note('info', 'Eine große, dunkle Fläche im Sand (' + shadowDropped.map(c => (c.areaCm2 / 1e4).toFixed(1) + ' m²').join(', ') + ') wurde als Schatten gewertet und nicht als Abdruck.');
     res.imgW = w; res.imgH = h; res.evidence = ev.evidence;
-    res.contacts = comps.map(c => ({ id: c.id, minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, yAtMin: c.yAtMin, cx: c.cx, cy: c.cy, areaCm2: c.areaCm2, snr: c.snr, texR: c.texR, texN: c.texN, smooth: !!c.smooth, shadowLike: c.shadowLike || false }));
+    res.contacts = comps.map(c => ({ id: c.id, minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, yAtMin: c.yAtMin, cx: c.cx, cy: c.cy, areaCm2: c.areaCm2, snr: c.snr, texR: c.texR, texN: c.texN, texVis: c.texVis, texRel: c.texRel, rho: c.rho, texOk: !!c.texOk, suspect: !!c.suspect, smooth: !!c.smooth, shadowLike: c.shadowLike || false }));
     if (!comps.length) { res.status = 'noimprint'; note('error', 'Es wurde kein Abdruck im Sand gefunden. Möglicherweise ist der Kontrast zu gering oder die Landung nicht im Bild.'); return res; }
 
     // --- Landung zuordnen: Gruppe der Kontakte, die zu den Füßen im Video passen
@@ -1983,9 +2018,12 @@ class Analyzer {
     res.footDelta = dFoot;
     if (ev.evidence === 'stop') down(1, 'Die Flugphase war im Bild kaum zu erkennen (Kamera zu hoch oder zu weit weg). Der Landezeitpunkt wurde nur am abrupten Stehenbleiben des Springers festgemacht.');
     else if (ev.evidence === 'weakFlight') { level = Math.min(level, 2); note('info', 'Die Flugphase war im Bild nur schwach zu erkennen. Der Landezeitpunkt stützt sich zusätzlich auf das Stehenbleiben des Springers.'); }
-    res.imprintCheck = { texR: chosen.texR == null ? null : +chosen.texR.toFixed(2), texN: chosen.texN, smooth: !!chosen.smooth, smoothDropped: res.smoothDropped || 0, verdict: chosen.texR == null ? 'zuklein' : chosen.smooth ? 'glatt' : chosen.texR < 3 ? 'schwach' : 'struktur' };
-    if (res.imprintCheck.verdict === 'struktur') note('info', 'Abdruck-Prüfung: Die Fläche zeigt Sandstruktur (Prüfwert ' + chosen.texR.toFixed(1) + '). Das spricht für einen echten Abdruck und gegen einen Schatten. Eine Garantie ist es nicht.');
-    if (chosen.smooth) down(1, 'Die Fläche zeigt keine Sandstruktur (zu glatt, wie bei einem Schatten oder bei unscharfem Video). Bitte im Ergebnisbild prüfen, dass dort wirklich ein Abdruck ist.');
+    const ver = chosen.smooth ? 'glatt' : chosen.suspect ? 'verdaechtig' : chosen.texN < 100 || chosen.texR == null ? 'zuklein' : !chosen.texOk ? 'nichtpruefbar' : (chosen.texRel >= 0.8 && chosen.texR >= 3 && chosen.rho < 0.75) ? 'struktur' : 'schwach';
+    res.imprintCheck = { texR: chosen.texR == null ? null : +chosen.texR.toFixed(2), texRel: chosen.texRel == null ? null : +chosen.texRel.toFixed(2), rho: chosen.rho == null ? null : +chosen.rho.toFixed(2), texVis: chosen.texVis == null ? null : +chosen.texVis.toFixed(1), texN: chosen.texN, smooth: !!chosen.smooth, smoothDropped: res.smoothDropped || 0, verdict: ver };
+    if (ver === 'verdaechtig') down(2, 'Die Fläche ähnelt in ihrer Sandstruktur dem Boden vorher (wie bei einem Schatten, der nur abdunkelt). Bitte im Ergebnisbild prüfen, dass dort wirklich ein Abdruck ist.');
+    if (ver === 'nichtpruefbar' && chosen.areaCm2 >= 100) note('info', 'Abdruck-Prüfung nicht möglich: Die Sandstruktur ist im Video zu unscharf, zu verrauscht oder zu weit weg. Schatten und Abdruck lassen sich so nur grob unterscheiden.');
+    if (ver === 'struktur') note('info', 'Abdruck-Prüfung: Die Fläche zeigt Sandstruktur (Prüfwert ' + chosen.texR.toFixed(1) + '). Das spricht für einen echten Abdruck und gegen einen Schatten. Eine Garantie ist es nicht.');
+    if (chosen.smooth) down(1, 'Die Fläche zeigt keine Sandstruktur (zu glatt, wie bei einem Schatten). Bitte im Ergebnisbild prüfen, dass dort wirklich ein Abdruck ist.');
     if (chosen.areaCm2 < 60) down(1, 'Vom Abdruck wurde nur ein kleines Stück erkannt (' + chosen.areaCm2.toFixed(0) + ' cm²). Die wahre Kante kann weiter vorn liegen.');
     else if (chosen.areaCm2 < 120) down(2, 'Der erkannte Abdruck ist klein (' + chosen.areaCm2.toFixed(0) + ' cm²). Rand eventuell unvollständig.');
     if (o.mode !== 'nearest' && chosen.areaCm2 > 700) down(1, 'Die Abdruckfläche ist sehr groß (' + chosen.areaCm2.toFixed(0) + ' cm²), vermutlich Gesäß oder Hände. Der erste Bodenkontakt ist dann nicht eindeutig; nach Regelwerk zählt der nächste Abdruck (Einstellung „Nächster Abdruck“).');
