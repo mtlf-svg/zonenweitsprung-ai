@@ -1,0 +1,9 @@
+{
+  "name": "zonenweitsprung-konto",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Konto-Server für Zonenweitsprung AI: speichert nur verschlüsselte Daten.",
+  "engines": { "node": "22.x" },
+  "dependencies": { "@vercel/blob": "*" }
+}

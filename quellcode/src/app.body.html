@@ -10,6 +10,7 @@
     <div class="sp"></div>
     <span class="chip" id="calChip" hidden></span>
     <button class="chip linkchip" id="linkChip" type="button" hidden></button>
+    <button class="chip linkchip" id="acctChip" type="button" hidden>Anmelden</button>
   </header>
 
   <!-- ============ Tab: Messen ============ -->
@@ -159,6 +160,9 @@
           <h3>Zweites Handy</h3>
           <div class="field" style="max-width:420px"><label for="cfgBroker">Eigener Vermittler (optional)</label><input id="cfgBroker" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="wss://mein-server.de:8084/mqtt"></div>
           <p class="small muted" style="margin:8px 0 0">Beide Handys finden sich über einen Vermittler im Internet, mit Code oder QR-Code, in jedem Netz. Darüber laufen nur kleine Ergebnisse und ein Foto vom Absprung, kein Video, und alles ist mit dem Code verschlüsselt. Standardmäßig nutzt die App öffentliche, kostenlose MQTT-Vermittler. Sperrt dein Netz sie, trage hier einen eigenen ein. Beide Handys brauchen denselben Eintrag.</p>
+          <h3>Konto</h3>
+          <div class="field" style="max-width:420px"><label for="cfgApi">Eigener Konto-Server (optional)</label><input id="cfgApi" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://mein-server.vercel.app/api/acct"></div>
+          <p class="small muted" style="margin:8px 0 0">Mit einem Konto liegt die Sprungliste verschlüsselt auf einem Server und ist auf jedem Gerät da. Namen und Weiten werden im Browser verschlüsselt, der Server sieht nur unlesbare Daten. Leer lassen, um den Standard-Server zu benutzen. Den Quellcode des Servers findest du im Ordner „server“ des Projekts.</p>
           <h3>Übertreten</h3>
           <label class="toggle small" style="min-height:40px"><input type="checkbox" id="cfgFoul" checked> Übertreten beim Absprung prüfen</label>
           <div class="field" style="width:200px;margin-top:8px"><label for="cfgZone">Absprungzone, Tiefe (cm)</label><input id="cfgZone" type="text" inputmode="decimal" autocomplete="off" value="0"></div>
@@ -172,6 +176,7 @@
   <main id="tab-jumps" role="tabpanel" hidden>
     <section class="card">
       <div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0">Sprünge</h2><div class="row"><button class="btn sm" id="btnCsv" type="button">Als Text kopieren</button><button class="btn sm ghost" id="btnClear" type="button">Liste leeren</button></div></div>
+      <div id="acctLine" class="small muted" style="margin:0 0 10px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px"></div>
       <div id="jumpList"></div>
     </section>
   </main>

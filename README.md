@@ -37,3 +37,12 @@ Die Videoanalyse läuft immer lokal auf dem Handy. Nur wenn man ein zweites Hand
 ausgetauscht. Sie sind mit dem Raum-Code (AES-GCM) verschlüsselt, der Vermittler sieht nur verschlüsselte Bytes.
 Es wird kein Video übertragen. Öffentliche Vermittler sind kostenlos und ohne Zusicherung; in der App lässt sich
 unter „Einstellungen“ ein eigener Vermittler (`wss://…`) eintragen. Getestet nur gegen einen Test-Vermittler.
+
+## Konto (optional)
+
+Wer sich mit Name und Passwort anmeldet, hat seine Ergebnisliste (Name, Weite, Genauigkeit, Übertreten, Maßband) auf jedem Gerät.
+Die Liste wird im Browser verschlüsselt (AES-GCM, Schlüssel aus dem Passwort per PBKDF2). Der Server (`quellcode/server`,
+eine Vercel-Funktion mit privatem Blob-Speicher) bekommt nur Geheimtext und ein Anmelde-Token und kann Namen und Weiten nicht lesen.
+Videos, Bilder und Einstellungen werden nicht gespeichert. Es gibt kein „Passwort vergessen“: Geht das Passwort verloren,
+sind die Daten im Konto nicht mehr lesbar. Ohne Konto bleibt alles wie bisher nur auf dem Gerät. Neue Konten brauchen einen
+Einladungscode. Unter „Einstellungen“ lässt sich ein eigener Konto-Server eintragen (Anleitung: `quellcode/server/README.md`).

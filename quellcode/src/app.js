@@ -3,7 +3,7 @@
 'use strict';
 const ZW = window.ZW, $ = id => document.getElementById(id), clamp = ZW.clamp;
 const STORE = 'zwsm.v1';
-const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, foul: true, zoneDepth: 0, zoneAuto: true, broker: '', jumps: [] };
+const defaults = { L: 4, W: 1, takeoff: 'left', mode: 'first', res: 960, pip: true, pipSize: 1, pipPos: null, foul: true, zoneDepth: 0, zoneAuto: true, broker: '', api: '', acctKeep: true, dead: [], jumps: [] };
 let cfg = Object.assign({}, defaults);
 try { const j = JSON.parse(localStorage.getItem(STORE) || 'null'); if (j && typeof j === 'object') cfg = Object.assign({}, defaults, j); } catch (e) { /* kein Speicher */ }
 const persist = () => { try { localStorage.setItem(STORE, JSON.stringify(cfg)); } catch (e) { /* ignorieren */ } };
@@ -62,7 +62,7 @@ function syncCfgUi() {
   setSeg(['modeFirst', 'modeNear'], cfg.mode === 'first' ? 'modeFirst' : 'modeNear');
   setSeg(['takeL', 'takeR'], cfg.takeoff === 'left' ? 'takeL' : 'takeR');
   document.querySelectorAll('[data-res]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.res === cfg.res ? 'true' : 'false'));
-  $('cfgPip').checked = !!cfg.pip; $('cfgFoul').checked = cfg.foul !== false; $('cfgZone').value = cfg.zoneDepth || 0; $('cfgBroker').value = cfg.broker || ''; $('cfgZoneAuto').checked = cfg.zoneAuto !== false;
+  $('cfgPip').checked = !!cfg.pip; $('cfgFoul').checked = cfg.foul !== false; $('cfgZone').value = cfg.zoneDepth || 0; $('cfgBroker').value = cfg.broker || ''; $('cfgZoneAuto').checked = cfg.zoneAuto !== false; $('cfgApi').value = cfg.api || '';
 }
 function readDims(a, b) {
   const L = num($(a).value), W = num($(b).value);
@@ -635,11 +635,11 @@ $('btnAgain').onclick = () => { resetAll(); window.scrollTo(0, 0); };
 $('btnSave').onclick = () => {
   const v = currentValue(); if (!v || S.saved) { if (S.saved) toast('Dieser Sprung ist schon gespeichert.'); return; }
   const ref = num($('inRef').value), f = ZW.formatResult(v.dist, v.u95, v.grade);
-  const j = { t: Date.now(), m: f.cm / 100, u: Math.round(v.u95 * 1000) / 10, g: v.grade, mode: v.manual ? 'manuell' : (S.modeShown || 'first'), ref: isFinite(ref) ? ref : null, name: $('inName').value.trim(), sim: S.src && S.src.kind === 'synth', truth: S.src && S.src.truth ? (S.modeShown === 'nearest' ? S.src.truth.firstX : S.src.truth.firstX) : null };
+  const j = { id: ZW.acctNewId(), t: Date.now(), m: f.cm / 100, u: Math.round(v.u95 * 1000) / 10, g: v.grade, mode: v.manual ? 'manuell' : (S.modeShown || 'first'), ref: isFinite(ref) ? ref : null, name: $('inName').value.trim(), sim: S.src && S.src.kind === 'synth', truth: S.src && S.src.truth ? (S.modeShown === 'nearest' ? S.src.truth.firstX : S.src.truth.firstX) : null };
   const F = S.res && S.res.foul; if (cfg.foul !== false && F) { j.foul = F.state; if (F.margin != null && F.state !== 'unknown') j.foulM = Math.round(F.margin * 100); } if (S.foulManual) j.foulDec = S.foulManual;
   const pr = LK.link && LK.link.state === 'open' && cfg.foul !== false && F ? peerFor(S.res) : null;
   if (pr) { const pf = pr.p.foul; if (pf) j.foul2 = pf.state; if (pr.p.dist) j.dist2 = Math.round(pr.p.dist.m * 100) / 100; const fz = ZW.fuseFoul([F, pf]); if (fz.n) { j.foul = fz.conflict ? 'unclear' : fz.state; j.foulM = Math.round(fz.margin * 100); } }
-  cfg.jumps.unshift(j); cfg.jumps = cfg.jumps.slice(0, 300); persist(); S.saved = true; updateCount(); toast('Sprung gespeichert.'); $('inRef').value = ''; $('inName').value = '';
+  cfg.jumps.unshift(j); cfg.jumps = cfg.jumps.slice(0, 300); persist(); acSoon(); S.saved = true; updateCount(); toast('Sprung gespeichert.'); $('inRef').value = ''; $('inName').value = '';
 };
 function updateCount() { $('jumpCount').textContent = cfg.jumps.length ? '(' + cfg.jumps.length + ')' : ''; }
 
@@ -653,9 +653,9 @@ function renderJumps() {
     return '<tr><td class="num">' + (cfg.jumps.length - i) + '</td><td>' + esc(j.name || ds) + (j.sim ? ' <span class="sim">Sim</span>' : '') + (j.foulDec === 'bad' ? '<div class="fl"><span class="chip bad">Übertreten</span></div>' : j.foulDec === 'ok' ? '' : j.foul === 'foul' ? '<div class="fl"><span class="chip warn">Übertreten?</span></div>' : '') + '</td><td class="num"><b>' + nf(j.m, 2) + ' m</b></td><td class="num">± ' + nf(j.u, 0) + '</td><td><span class="chip ' + cls + '">' + (j.g === 'gut' ? 'zuverlässig' : j.g) + '</span></td><td class="num">' + (j.ref != null ? nf(j.ref, 2) + ' m' : '–') + '</td><td class="num">' + (d !== null ? (d >= 0 ? '+' : '') + nf(d, 1) + ' cm' : '–') + '</td><td><button class="btn sm ghost" data-del="' + i + '" aria-label="Sprung löschen">×</button></td></tr>';
   }).join('');
   box.innerHTML = '<div class="tablewrap"><table><thead><tr><th class="num">Nr.</th><th>Name</th><th class="num">Weite</th><th class="num">± cm</th><th>Güte</th><th class="num">Maßband</th><th class="num">Diff.</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
-  box.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => { cfg.jumps.splice(+b.dataset.del, 1); persist(); updateCount(); renderJumps(); }));
+  box.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => { acDead(cfg.jumps.splice(+b.dataset.del, 1)[0]); persist(); updateCount(); renderJumps(); acSoon(); }));
 }
-$('btnClear').onclick = async () => { if (!cfg.jumps.length) return; const ok = await modal('<h2 style="margin:0 0 6px">Liste leeren?</h2><p class="muted">Alle ' + cfg.jumps.length + ' gespeicherten Sprünge werden gelöscht.</p>', [{ label: 'Abbrechen', value: false }, { label: 'Löschen', value: true, primary: true }]); if (ok) { cfg.jumps = []; persist(); updateCount(); renderJumps(); } };
+$('btnClear').onclick = async () => { if (!cfg.jumps.length) return; const ok = await modal('<h2 style="margin:0 0 6px">Liste leeren?</h2><p class="muted">Alle ' + cfg.jumps.length + ' gespeicherten Sprünge werden gelöscht.</p>', [{ label: 'Abbrechen', value: false }, { label: 'Löschen', value: true, primary: true }]); if (ok) { cfg.jumps.forEach(acDead); cfg.jumps = []; persist(); updateCount(); renderJumps(); acSoon(); } };
 $('btnCsv').onclick = async () => {
   const head = 'Nr;Datum;Name;Weite_m;Unsicherheit_cm;Güte;Wertung;Massband_m;Abweichung_cm;Simulation;Uebertreten_Auto;Fussspitze_zur_Linie_cm;Uebertreten_Entscheidung;Uebertreten_Kamera2;Weite_Kamera2_m';
   const lines = cfg.jumps.slice().reverse().map((j, i) => [i + 1, new Date(j.t).toISOString().slice(0, 16).replace('T', ' '), (j.name || '').replace(/;/g, ','), nf(j.m, 2), nf(j.u, 0), j.g, j.mode, j.ref != null ? nf(j.ref, 2) : '', j.ref != null ? nf((j.m - j.ref) * 100, 1) : '', j.sim ? 'ja' : '', j.foul === 'foul' ? 'wahrscheinlich' : j.foul === 'clear' ? 'nein' : j.foul === 'unclear' ? 'unsicher' : j.foul === 'unknown' ? 'nicht pruefbar' : '', j.foulM != null ? j.foulM : '', j.foulDec === 'bad' ? 'Uebertreten' : j.foulDec === 'ok' ? 'gueltig' : '', j.foul2 === 'foul' ? 'wahrscheinlich' : j.foul2 === 'clear' ? 'nein' : j.foul2 === 'unclear' ? 'unsicher' : j.foul2 === 'unknown' ? 'nicht pruefbar' : '', j.dist2 != null ? nf(j.dist2, 2) : ''].join(';'));
@@ -968,9 +968,126 @@ function handleLinkHash() {
   if (ZW.linkParse(h)) { strip(); toast('Dieser Link gehört zur alten Verbindungsart. Bitte am Hauptgerät „Zweites Handy verbinden“ neu starten.', 8000); return; }
   const s = roomSaved(); if (s) joinRoom(s.code, s.role === 'join' ? 'join' : s.role === 'main' ? 'main' : 'auto');
 }
+/* ------------------------------------------------------------------ Konto (Login): verschlüsselte Sprungliste auf dem Server */
+const ACCT_KEY = 'zw-acct', API_DEFAULT = 'https://zonenweitsprung-konto.vercel.app/api/acct';
+const AC = { a: new ZW.Acct({ api: '' }), st: 'out', msg: '', busy: false, pending: false, timer: 0, dlg: null, view: 'login', info: null, infoFor: '' };
+const acApi = () => String(cfg.api || API_DEFAULT || '').trim();
+function acStore(on) { try { const s = AC.a.session(); localStorage.removeItem(ACCT_KEY); sessionStorage.removeItem(ACCT_KEY); if (on && s) (cfg.acctKeep !== false ? localStorage : sessionStorage).setItem(ACCT_KEY, JSON.stringify(s)); } catch (e) { /* ohne Speicher */ } }
+function acRestore() { try { const raw = localStorage.getItem(ACCT_KEY) || sessionStorage.getItem(ACCT_KEY); if (raw) { AC.a.api = acApi(); if (AC.a.restore(JSON.parse(raw))) AC.st = 'ok'; } } catch (e) { /* kaputter Eintrag */ } }
+function acDead(j) { if (j && j.id) cfg.dead = (cfg.dead || []).filter(d => d.id !== j.id).concat([{ id: j.id, t: Date.now() }]); }
+function acErr(e) {
+  const c = e && e.code;
+  if (c === 'login') return 'Name oder Passwort stimmt nicht.';
+  if (c === 'locked') return 'Zu viele Versuche. Bitte in ' + ((e.data && e.data.retry) || 60) + ' Sekunden nochmal probieren.';
+  if (c === 'exists') return 'Dieser Name ist schon vergeben. Nimm einen anderen.';
+  if (c === 'invite') return 'Der Einladungscode stimmt nicht.';
+  if (c === 'origin') return 'Der Server erlaubt diese Webseite nicht.';
+  if (c === 'big') return 'Die Liste ist zu groß für das Konto.';
+  return (e && e.message) || 'Das hat nicht geklappt.';
+}
+async function acSync(why) {
+  if (!AC.a.active) return;
+  if (AC.busy) { AC.pending = true; return; }
+  AC.busy = true; AC.st = 'busy'; acUi();
+  try {
+    ZW.acctEnsureIds(cfg.jumps);
+    const m = await AC.a.sync({ jumps: cfg.jumps, dead: cfg.dead || [] });
+    const fin = ZW.acctMerge({ jumps: cfg.jumps, dead: cfg.dead || [] }, m, Date.now()); // in der Zwischenzeit gespeicherte Sprünge nicht verlieren
+    const changed = fin.jumps.length !== m.jumps.length || fin.dead.length !== m.dead.length;
+    cfg.jumps = fin.jumps; cfg.dead = fin.dead; persist(); updateCount(); if (!$('tab-jumps').hidden) renderJumps();
+    AC.st = 'ok'; AC.msg = ''; if (changed) AC.pending = true;
+  } catch (e) {
+    if (e.code === 'offline') { AC.st = 'offline'; AC.msg = 'Kein Netz zum Konto-Server. Die Liste bleibt auf dem Gerät und wird später abgeglichen.'; }
+    else if (e.code === 'login') { AC.a.forget(); acStore(false); AC.st = 'out'; AC.view = 'login'; AC.msg = 'Abgemeldet: Name oder Passwort passen nicht mehr. Wurde das Passwort an einem anderen Gerät geändert? Bitte neu anmelden.'; }
+    else { AC.st = 'error'; AC.msg = acErr(e); }
+    if (why === 'user') toast(AC.msg);
+  } finally { AC.busy = false; acUi(true); if (AC.pending && AC.a.active && AC.st === 'ok') { AC.pending = false; acSoon(); } else AC.pending = false; }
+}
+function acSoon() { if (!AC.a.active) return; clearTimeout(AC.timer); AC.timer = setTimeout(() => acSync('auto'), 1500); if (AC.busy) AC.pending = true; }
+function acTime(t) { return t ? new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : ''; }
+function acUi(full) {
+  const on = AC.a.active, c = $('acctChip'), l = $('acctLine'), has = !!acApi();
+  c.hidden = !has && !on;
+  c.className = ('chip linkchip ' + (!on ? '' : AC.st === 'ok' ? 'good' : AC.st === 'offline' ? 'warn' : AC.st === 'error' ? 'bad' : '')).trim();
+  c.textContent = !on ? 'Anmelden' : AC.st === 'busy' ? AC.a.user + ' · gleicht ab …' : AC.st === 'offline' ? AC.a.user + ' · offline' : AC.st === 'error' ? AC.a.user + ' · Fehler' : AC.a.user;
+  if (!on && !has) { l.innerHTML = ''; }
+  else if (!on) { l.innerHTML = '<span>Nicht angemeldet: Die Liste liegt nur auf diesem Gerät.</span> <button class="btn sm" id="acLineBtn" type="button">Anmelden</button>' + (AC.msg ? '<div class="small" style="color:var(--bad);flex-basis:100%">' + esc(AC.msg) + '</div>' : ''); const b = $('acLineBtn'); if (b) b.onclick = () => openAcDialog(); }
+  else { l.innerHTML = '<span>Angemeldet als <b>' + esc(AC.a.user) + '</b>. Die Liste wird verschlüsselt auf dem Server gesichert' + (AC.a.last ? ' (zuletzt ' + acTime(AC.a.last) + ' Uhr)' : '') + '.</span> <button class="btn sm" id="acLineBtn" type="button">Jetzt abgleichen</button>' + (AC.msg && AC.st !== 'ok' ? '<div class="small" style="color:var(--bad);flex-basis:100%">' + esc(AC.msg) + '</div>' : ''); const b = $('acLineBtn'); if (b) b.onclick = () => { acSync('user'); }; }
+  if (AC.dlg) { if (full && AC.shown !== (on ? 'in' : 'out')) renderAcDialog(); else { const s = AC.dlg.box.querySelector('#acStat'); if (s) s.textContent = acStatText(); } }
+}
+function acStatText() { return AC.st === 'busy' ? 'Gleicht ab …' : AC.st === 'offline' ? 'Offline. ' + AC.msg : AC.st === 'error' ? AC.msg : AC.a.last ? 'Zuletzt abgeglichen um ' + acTime(AC.a.last) + ' Uhr.' : 'Verbunden.'; }
+const AC_WARN = '<div class="verdict warn" style="margin:8px 0"><div><b>Passwort gut aufschreiben</b><span>Die Daten werden im Browser verschlüsselt. Der Server kann sie nicht lesen, und es gibt kein „Passwort vergessen“. Geht das Passwort verloren, sind die Daten im Konto nicht mehr lesbar.</span></div></div>';
+function acHtml() {
+  if (IN_CLAUDE) return '<h3>Konto</h3><p class="small">In der Vorschau in Claude ist der Login gesperrt. Öffne die App auf ihrer eigenen Webseite:</p><p><a id="acArtLink" target="_blank" rel="noopener"></a></p><div class="row" style="justify-content:flex-end"><button class="btn" id="acClose" type="button">Schließen</button></div>';
+  if (AC.a.active) {
+    return '<h3>Konto</h3><p class="small" style="margin:0 0 6px">Angemeldet als <b>' + esc(AC.a.user) + '</b></p><p class="small muted" id="acStat" style="margin:0 0 10px">' + esc(acStatText()) + '</p>'
+      + '<p class="small muted">Die Liste liegt verschlüsselt auf dem Server und ist auf jedem Gerät da, auf dem du dich anmeldest. Der Server sieht keine Namen und keine Weiten.</p>'
+      + '<div class="row stretch" style="margin:8px 0"><button class="btn primary" id="acSync" type="button">Jetzt abgleichen</button><button class="btn" id="acOut" type="button">Abmelden</button></div>'
+      + '<label class="toggle small" style="min-height:36px"><input type="checkbox" id="acWipe"> Beim Abmelden die Liste auf diesem Gerät löschen</label>'
+      + '<details style="margin-top:10px"><summary>Passwort ändern</summary><form id="acPwForm" autocomplete="off"><div class="field"><label for="acOld">Jetziges Passwort</label><input id="acOld" type="password" autocomplete="current-password"></div><div class="field" style="margin-top:6px"><label for="acNew">Neues Passwort (mindestens 8 Zeichen)</label><input id="acNew" type="password" autocomplete="new-password"></div><div class="row" style="margin-top:8px"><button class="btn" type="submit" id="acPwGo">Passwort ändern</button></div></form></details>'
+      + '<details style="margin-top:6px"><summary>Konto löschen</summary><form id="acDelForm" autocomplete="off"><p class="small muted">Löscht das Konto und alle Daten auf dem Server für immer. Die Liste auf diesem Gerät bleibt.</p><div class="field"><label for="acDelPw">Passwort zur Bestätigung</label><input id="acDelPw" type="password" autocomplete="current-password"></div><div class="row" style="margin-top:8px"><button class="btn" type="submit" id="acDelGo" style="color:var(--bad)">Konto endgültig löschen</button></div></form></details>'
+      + '<p class="small" id="acMsg" role="status" style="margin:10px 0 0"></p><div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn ghost" id="acClose" type="button">Schließen</button></div>';
+  }
+  const reg = AC.view === 'register', need = reg && AC.info && AC.info.invite;
+  return '<h3>Konto</h3><div class="row" style="margin:0 0 10px"><button class="btn sm' + (reg ? '' : ' primary') + '" id="acTabIn" type="button">Anmelden</button><button class="btn sm' + (reg ? ' primary' : '') + '" id="acTabReg" type="button">Neues Konto</button></div>'
+    + '<p class="small muted" style="margin:0 0 8px">' + (reg ? 'Ein Konto speichert deine Sprungliste sicher auf einem Server, damit sie auf jedem Gerät da ist.' : 'Melde dich an, um deine gespeicherte Liste zu laden.') + '</p>'
+    + '<form id="acForm" autocomplete="on"><div class="field"><label for="acName">Name</label><input id="acName" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="z. B. mueller-sport"></div>'
+    + '<div class="field" style="margin-top:6px"><label for="acPw">Passwort' + (reg ? ' (mindestens 8 Zeichen)' : '') + '</label><input id="acPw" name="password" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '"></div>'
+    + (reg ? '<div class="field" style="margin-top:6px"><label for="acPw2">Passwort wiederholen</label><input id="acPw2" type="password" autocomplete="new-password"></div>' : '')
+    + (need ? '<div class="field" style="margin-top:6px"><label for="acInv">Einladungscode</label><input id="acInv" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"></div>' : '')
+    + (reg ? AC_WARN + '<label class="toggle small" style="min-height:36px"><input type="checkbox" id="acAck"> Ich habe das verstanden</label>' : '')
+    + '<label class="toggle small" style="min-height:36px"><input type="checkbox" id="acKeep"' + (cfg.acctKeep !== false ? ' checked' : '') + '> Auf diesem Gerät angemeldet bleiben</label>'
+    + '<p class="small" id="acMsg" role="status" style="margin:6px 0 0;min-height:1.3em"></p>'
+    + '<div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn ghost" id="acClose" type="button">Abbrechen</button><button class="btn primary" id="acGo" type="submit">' + (reg ? 'Konto anlegen' : 'Anmelden') + '</button></div></form>';
+}
+function renderAcDialog() {
+  if (!AC.dlg) return; AC.shown = AC.a.active ? 'in' : 'out'; const box = AC.dlg.box, q = id => box.querySelector('#' + id); box.innerHTML = acHtml();
+  const msg = (t, bad) => { const m = q('acMsg'); if (m) { m.textContent = t || ''; m.style.color = bad ? 'var(--bad)' : ''; } };
+  if (q('acClose')) q('acClose').onclick = () => AC.dlg.close();
+  if (IN_CLAUDE) { const a = q('acArtLink'), base = ZW.relayUrl('').split('#')[0]; a.href = base; a.textContent = base.replace(/^https?:\/\//, ''); return; }
+  if (AC.a.active) {
+    q('acSync').onclick = () => acSync('user');
+    q('acOut').onclick = () => { const wipe = q('acWipe').checked; AC.a.forget(); acStore(false); clearTimeout(AC.timer); AC.st = 'out'; AC.msg = ''; if (wipe) { cfg.jumps = []; cfg.dead = []; persist(); updateCount(); renderJumps(); } AC.view = 'login'; acUi(true); toast(wipe ? 'Abgemeldet. Die Liste auf diesem Gerät ist gelöscht.' : 'Abgemeldet. Die Liste bleibt auf diesem Gerät.'); };
+    q('acPwForm').onsubmit = async ev => { ev.preventDefault(); const old = q('acOld').value, nw = q('acNew').value; q('acPwGo').disabled = true; msg('Schlüssel wird berechnet …');
+      try { const d = await ZW.acctDerive(AC.a.user, old); if (d.auth !== AC.a.auth) throw Object.assign(new Error('Das jetzige Passwort stimmt nicht.'), { code: 'x' }); await acSync('user'); await AC.a.changePassword(nw); acStore(true); msg('Passwort geändert. Auf anderen Geräten musst du dich neu anmelden.'); q('acOld').value = q('acNew').value = ''; }
+      catch (e) { msg(acErr(e), true); } finally { q('acPwGo').disabled = false; } };
+    q('acDelForm').onsubmit = async ev => { ev.preventDefault(); q('acDelGo').disabled = true; msg('Prüfe Passwort …');
+      try { const d = await ZW.acctDerive(AC.a.user, q('acDelPw').value); if (d.auth !== AC.a.auth) throw Object.assign(new Error('Das Passwort stimmt nicht.'), { code: 'x' }); await AC.a.remove(); acStore(false); AC.st = 'out'; AC.view = 'login'; acUi(true); toast('Konto gelöscht.'); }
+      catch (e) { msg(acErr(e), true); q('acDelGo').disabled = false; } };
+    return;
+  }
+  q('acTabIn').onclick = () => { AC.view = 'login'; renderAcDialog(); };
+  q('acTabReg').onclick = () => { AC.view = 'register'; renderAcDialog(); acInfo(); };
+  q('acForm').onsubmit = async ev => {
+    ev.preventDefault(); const reg = AC.view === 'register', name = q('acName').value, pw = q('acPw').value;
+    if (!name.trim() || !pw) return msg('Bitte Name und Passwort eingeben.', true);
+    if (reg) { if (pw !== q('acPw2').value) return msg('Die beiden Passwörter sind nicht gleich.', true); if (!q('acAck').checked) return msg('Bitte bestätige, dass du das Passwort aufschreibst.', true); }
+    q('acGo').disabled = true; msg('Schlüssel wird berechnet … (kann ein paar Sekunden dauern)'); cfg.acctKeep = q('acKeep').checked; AC.a.api = acApi();
+    try {
+      if (reg) await AC.a.register(name, pw, q('acInv') ? q('acInv').value : ''); else await AC.a.login(name, pw);
+      persist(); acStore(true); AC.st = 'ok'; AC.msg = ''; AC.view = 'login'; acUi(true); await acSync('user'); toast(reg ? 'Konto angelegt. Deine Liste ist gesichert.' : 'Angemeldet.');
+    } catch (e) { msg(acErr(e), true); q('acGo').disabled = false; }
+  };
+  setTimeout(() => { try { q('acName').focus(); } catch (e) { /* */ } }, 50);
+}
+async function acInfo() { const api = acApi(); if (!api || AC.infoFor === api) return; try { AC.a.api = api; AC.info = await AC.a.info(); AC.infoFor = api; if (AC.dlg && !AC.a.active && AC.view === 'register') { const keep = { n: ($('acName') || {}).value, p: ($('acPw') || {}).value }; renderAcDialog(); if ($('acName')) { $('acName').value = keep.n || ''; $('acPw').value = keep.p || ''; } } } catch (e) { /* wird beim Anmelden gemeldet */ } }
+function openAcDialog() {
+  const root = $('modalRoot'); root.innerHTML = '';
+  const m = document.createElement('div'), box = document.createElement('div'); m.className = 'modal';
+  box.className = 'box linkbox'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', 'Konto'); m.appendChild(box); root.appendChild(m);
+  const onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); dlg.close(); } };
+  const dlg = AC.dlg = { box, close() { document.removeEventListener('keydown', onKey, true); if (m.parentNode === root) root.innerHTML = ''; if (AC.dlg === dlg) AC.dlg = null; } };
+  document.addEventListener('keydown', onKey, true); m.addEventListener('click', ev => { if (ev.target === m) dlg.close(); });
+  renderAcDialog(); if (!AC.a.active) acInfo();
+}
+$('acctChip').onclick = () => openAcDialog();
+window.addEventListener('online', () => acSoon());
+document.addEventListener('visibilitychange', () => { if (!document.hidden && AC.a.active) acSoon(); });
+setInterval(() => { if (!document.hidden && AC.a.active && !AC.busy) acSync('timer'); }, 5 * 60e3);
 $('btnLink').onclick = () => openLinkDialog();
 $('linkChip').onclick = () => openLinkDialog();
 $('cfgZoneAuto').addEventListener('change', () => { cfg.zoneAuto = $('cfgZoneAuto').checked; persist(); });
+$('cfgApi').addEventListener('change', () => { const v = $('cfgApi').value.trim().replace(/\/+$/, ''); if (v && !/^https:\/\/\S+$|^http:\/\/(127\.0\.0\.1|localhost)[:/]\S*$/.test(v)) { toast('Die Adresse muss mit https:// beginnen.'); $('cfgApi').value = cfg.api || ''; return; } cfg.api = v; persist(); AC.a.api = acApi(); AC.info = null; AC.infoFor = ''; acUi(); toast(v ? 'Eigener Konto-Server gespeichert.' : 'Standard-Konto-Server wird benutzt.'); });
 $('cfgBroker').addEventListener('change', () => { const v = $('cfgBroker').value.trim(); if (v && !BROKER_OK.test(v)) { toast('Die Adresse muss mit wss:// beginnen.'); $('cfgBroker').value = cfg.broker || ''; return; } cfg.broker = v; persist(); toast(v ? 'Eigener Vermittler gespeichert. Gilt ab der nächsten Verbindung.' : 'Standard-Vermittler.'); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && LK.link && LK.link.poke) LK.link.poke(); });
 
@@ -1001,10 +1118,10 @@ $('btnSelf').onclick = async () => {
 
 /* ------------------------------------------------------------------ Start */
 function init() {
-  syncCfgUi(); updateCount(); setStage('idle');
+  syncCfgUi(); ZW.acctEnsureIds(cfg.jumps); updateCount(); setStage('idle'); acRestore(); acUi(); if (AC.a.active) acSync('start');
   $('liveNote').textContent = 'Das Live-Bild braucht eine eigene Webseite mit https. In eingebetteten Ansichten (etwa in der Claude-App) ist die Kamera gesperrt. Dann nimmt „Sprung messen“ mit der Kamera-App auf und wertet danach sofort aus.';
   window.addEventListener('resize', () => { if (S.stage === 'calib' && S.calib) drawCalib(); });
-  window.__app = { S, cfg, ZW, startWithFile, makeSynthSource, DEMOS, goAnalyze, refreshCalib, LK, peerFor, fusedText };
+  window.__app = { S, cfg, ZW, AC, acSoon, acSync, persist, renderJumps, startWithFile, makeSynthSource, DEMOS, goAnalyze, refreshCalib, LK, peerFor, fusedText };
   handleLinkHash();
 }
 init();
