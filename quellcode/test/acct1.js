@@ -1,5 +1,5 @@
 // Client-Konto gegen den echten Server-Code (Arbeitsspeicher). node test/acct1.js
-process.env.ZW_STORE = 'mem'; process.env.INVITE = 'Sand-123';
+process.env.ZW_STORE = 'mem'; process.env.INVITE = 'Sand-123'; process.env.REQUIRE_INVITE = '1';
 const ZW = require('../src/core.js'); require('../src/acct.js');
 let fails = 0; const ok = (c, m) => { console.log((c ? 'OK   ' : 'FEHLER ') + m); if (!c) fails++; };
 (async () => {

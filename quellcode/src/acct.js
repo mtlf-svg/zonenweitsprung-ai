@@ -28,6 +28,10 @@ async function open(keyB64, user, s) {
   catch (e) { throw Object.assign(new Error('Die gespeicherten Daten lassen sich mit diesem Passwort nicht entschlüsseln.'), { code: 'decrypt' }); }
 }
 
+// Konten mit Google/Apple: Der Server verschlüsselt selbst, der Browser schickt nur kodierten Text.
+const plainSeal = obj => b64u(enc.encode(JSON.stringify(obj)));
+const plainOpen = s => { try { return JSON.parse(dec.decode(unb64u(s))); } catch (e) { throw Object.assign(new Error('Die gespeicherten Daten sind unlesbar.'), { code: 'decrypt' }); } };
+
 // Sprünge brauchen eine feste Nummer, damit zwei Geräte denselben Sprung erkennen. Alte Einträge bekommen sie aus ihren Werten.
 const fnv = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(36); };
 const newId = () => { const c = (root.crypto || globalThis.crypto); const u = c.getRandomValues(new Uint8Array(7)); return 'j' + b64u(u).slice(0, 9); };
@@ -44,11 +48,16 @@ function merge(a, b, now, cap) {
 const sig = d => (d.jumps || []).map(j => j.id).sort().join(',') + '|' + (d.dead || []).map(x => x.id).sort().join(',');
 
 class Acct {
-  constructor(o) { o = o || {}; this.api = o.api || ''; this.user = null; this.key = null; this.auth = null; this.rev = null; this.last = 0; this.timeoutMs = o.timeoutMs || 15000; }
-  get active() { return !!(this.user && this.key && this.auth); }
-  session() { return this.active ? { user: this.user, key: this.key, auth: this.auth } : null; }
-  restore(s) { if (s && s.user && s.key && s.auth) { this.user = s.user; this.key = s.key; this.auth = s.auth; this.rev = null; return true; } return false; }
-  forget() { this.user = this.key = this.auth = null; this.rev = null; }
+  constructor(o) { o = o || {}; this.api = o.api || ''; this.user = null; this.key = null; this.auth = null; this.sess = null; this.label = ''; this.prov = ''; this.rev = null; this.last = 0; this.timeoutMs = o.timeoutMs || 15000; }
+  get active() { return !!(this.sess || (this.user && this.key && this.auth)); }
+  get social() { return !!this.sess; }
+  get name() { return this.sess ? this.label : this.user; }
+  session() { return this.sess ? { sess: this.sess, label: this.label, prov: this.prov } : this.active ? { user: this.user, key: this.key, auth: this.auth } : null; }
+  restore(s) {
+    if (s && typeof s.sess === 'string' && s.sess) { this.user = this.key = this.auth = null; this.sess = s.sess; this.label = String(s.label || ''); this.prov = String(s.prov || ''); this.rev = null; return true; }
+    if (s && s.user && s.key && s.auth) { this.sess = null; this.user = s.user; this.key = s.key; this.auth = s.auth; this.rev = null; return true; } return false;
+  }
+  forget() { this.user = this.key = this.auth = this.sess = null; this.label = this.prov = ''; this.rev = null; }
   async call(body) {
     if (!this.api) throw Object.assign(new Error('Kein Konto-Server eingestellt.'), { code: 'noapi' });
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null, to = ctl ? setTimeout(() => ctl.abort(), this.timeoutMs) : 0;
@@ -58,7 +67,7 @@ class Acct {
     finally { if (to) clearTimeout(to); }
     if (r.ok && j && j.ok) return j;
     const err = (j && j.err) || 'server', e = new Error(err); e.status = r.status; e.data = j;
-    e.code = r.status === 401 ? 'login' : r.status === 429 ? 'locked' : r.status === 409 ? (err === 'conflict' ? 'conflict' : 'exists') : r.status === 403 ? (err === 'invite' ? 'invite' : 'origin') : r.status === 413 ? 'big' : r.status === 400 ? 'input' : 'server';
+    e.code = r.status === 401 ? (err === 'idtoken' ? 'idtoken' : 'login') : r.status === 429 ? (err === 'rate' ? 'rate' : 'locked') : r.status === 400 && err === 'provider' ? 'provider' : r.status === 409 ? (err === 'conflict' ? 'conflict' : 'exists') : r.status === 403 ? (err === 'invite' ? 'invite' : 'origin') : r.status === 413 ? 'big' : r.status === 400 ? 'input' : 'server';
     throw e;
   }
   async info() { return this.call({ act: 'ping' }); }
@@ -67,6 +76,12 @@ class Acct {
     if (String(pw || '').length < 8) throw Object.assign(new Error('Das Passwort braucht mindestens 8 Zeichen.'), { code: 'input' });
     const d = await derive(user, pw); await this.call({ act: 'register', user, auth: d.auth, invite: invite || '' });
     this.user = user; this.key = d.key; this.auth = d.auth; this.rev = 0; return this.session();
+  }
+  // Anmeldung mit Google oder Apple: Der Server prüft das ID-Token und gibt eine Sitzung zurück. Die Daten liegen dort serverseitig verschlüsselt.
+  async loginOidc(prov, idToken, nonce) {
+    if (!idToken) throw Object.assign(new Error('Die Anmeldung wurde abgebrochen.'), { code: 'input' });
+    const r = await this.call({ act: 'oidc', provider: prov, idToken, nonce });
+    this.user = this.key = this.auth = null; this.sess = r.sess; this.label = r.label || prov; this.prov = prov; this.rev = r.rev; return this.session();
   }
   async login(name, pw) {
     const user = normUser(name); if (!USER_RE.test(user)) throw Object.assign(new Error('Name oder Passwort stimmt nicht.'), { code: 'login' });
@@ -77,24 +92,26 @@ class Acct {
   // Lokale Liste mit dem Server abgleichen. local = {jumps, dead}. Gibt die zusammengeführte Liste zurück.
   async sync(local) {
     if (!this.active) throw Object.assign(new Error('Nicht angemeldet.'), { code: 'login' });
-    const base = { user: this.user, auth: this.auth }; let r = await this.call(Object.assign({ act: 'get' }, base));
+    const base = this.sess ? { sess: this.sess } : { user: this.user, auth: this.auth }; let r = await this.call(Object.assign({ act: 'get' }, base));
+    const opn = s => this.sess ? plainOpen(s) : open(this.key, this.user, s), sl = o => this.sess ? plainSeal(o) : seal(this.key, this.user, o);
     for (let tries = 0; tries < 4; tries++) {
-      const remote = r.cipher ? await open(this.key, this.user, r.cipher) : { jumps: [], dead: [] };
+      const remote = r.cipher ? await opn(r.cipher) : { jumps: [], dead: [] };
       const merged = merge(local, remote, Date.now());
       if (r.cipher && sig(merged) === sig(remote)) { this.rev = r.rev; this.last = Date.now(); return merged; }
-      try { const w = await this.call(Object.assign({ act: 'put', rev: r.rev, cipher: await seal(this.key, this.user, merged) }, base)); this.rev = w.rev; this.last = Date.now(); return merged; }
+      try { const w = await this.call(Object.assign({ act: 'put', rev: r.rev, cipher: await sl(merged) }, base)); this.rev = w.rev; this.last = Date.now(); return merged; }
       catch (e) { if (e.code !== 'conflict' || !e.data) throw e; r = e.data; }
     }
     throw Object.assign(new Error('Der Abgleich wurde mehrfach durch ein anderes Gerät unterbrochen. Bitte nochmal versuchen.'), { code: 'conflict' });
   }
   async changePassword(newPw) {
+    if (this.sess) throw Object.assign(new Error('Bei der Anmeldung mit Google oder Apple gibt es kein Passwort.'), { code: 'input' });
     if (String(newPw || '').length < 8) throw Object.assign(new Error('Das neue Passwort braucht mindestens 8 Zeichen.'), { code: 'input' });
     const base = { user: this.user, auth: this.auth }, r = await this.call(Object.assign({ act: 'get' }, base)), data = r.cipher ? await open(this.key, this.user, r.cipher) : { jumps: [], dead: [] };
     const d = await derive(this.user, newPw);
     await this.call(Object.assign({ act: 'chpw', newAuth: d.auth, rev: r.rev, cipher: await seal(d.key, this.user, data) }, base));
     this.key = d.key; this.auth = d.auth; return this.session();
   }
-  async remove() { await this.call({ act: 'del', user: this.user, auth: this.auth }); this.forget(); }
+  async remove() { await this.call(Object.assign({ act: 'del' }, this.sess ? { sess: this.sess } : { user: this.user, auth: this.auth })); this.forget(); }
 }
 
 Object.assign(ZW, { acctDerive: derive, Acct, acctMerge: merge, acctEnsureIds: ensureIds, acctNewId: newId, acctNormUser: normUser, acctUserOk: n => USER_RE.test(normUser(n)) });

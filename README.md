@@ -40,9 +40,12 @@ unter „Einstellungen“ ein eigener Vermittler (`wss://…`) eintragen. Getest
 
 ## Konto (optional)
 
-Wer sich mit Name und Passwort anmeldet, hat seine Ergebnisliste (Name, Weite, Genauigkeit, Übertreten, Maßband) auf jedem Gerät.
-Die Liste wird im Browser verschlüsselt (AES-GCM, Schlüssel aus dem Passwort per PBKDF2). Der Server (`quellcode/server`,
-eine Vercel-Funktion mit privatem Blob-Speicher) bekommt nur Geheimtext und ein Anmelde-Token und kann Namen und Weiten nicht lesen.
-Videos, Bilder und Einstellungen werden nicht gespeichert. Es gibt kein „Passwort vergessen“: Geht das Passwort verloren,
-sind die Daten im Konto nicht mehr lesbar. Ohne Konto bleibt alles wie bisher nur auf dem Gerät. Neue Konten brauchen einen
-Einladungscode. Unter „Einstellungen“ lässt sich ein eigener Konto-Server eintragen (Anleitung: `quellcode/server/README.md`).
+Wer sich anmeldet, hat seine Ergebnisliste (Name, Weite, Genauigkeit, Übertreten, Maßband) auf jedem Gerät. Videos, Bilder und Einstellungen werden nicht gespeichert.
+Es gibt zwei Wege, beide ohne Einladungscode:
+
+- **Name und Passwort:** Die Liste wird im Browser verschlüsselt (AES-GCM, Schlüssel aus dem Passwort per PBKDF2). Der Server (`quellcode/server`, eine Vercel-Funktion mit privatem Blob-Speicher)
+  bekommt nur Geheimtext und kann Namen und Weiten nicht lesen. Es gibt kein „Passwort vergessen“: Geht das Passwort verloren, sind die Daten im Konto nicht mehr lesbar.
+- **Google oder Apple:** Schnell und ohne Passwort. Der Server prüft das Anmelde-Token des Anbieters und legt die Liste mit einem Serverschlüssel verschlüsselt ab. Hier kann der Server die Liste lesen.
+  Wer Schülernamen speichert, nimmt besser Name und Passwort. Die Knöpfe erscheinen, sobald auf dem Server die Kennungen von Google bzw. Apple eingetragen sind.
+
+Ohne Konto bleibt alles wie bisher nur auf dem Gerät. Unter „Einstellungen“ lässt sich ein eigener Konto-Server eintragen (Anleitung: `quellcode/server/README.md`).

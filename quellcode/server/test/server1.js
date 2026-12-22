@@ -1,5 +1,5 @@
 // Test des Konto-Servers über echtes HTTP mit Speicher im Arbeitsspeicher. node test/server1.js
-process.env.ZW_STORE = 'mem'; process.env.INVITE = 'Sand-123';
+process.env.ZW_STORE = 'mem'; process.env.INVITE = 'Sand-123'; process.env.REQUIRE_INVITE = '1';
 import('node:http').then(async ({ default: http }) => {
   const { makeHandler } = await import('../api/acct.js'); const { memStore } = await import('../lib/store.js');
   const srv = http.createServer(makeHandler(memStore())); await new Promise(r => srv.listen(0, r));

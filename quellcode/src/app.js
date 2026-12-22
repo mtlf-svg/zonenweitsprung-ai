@@ -981,6 +981,9 @@ function acErr(e) {
   if (c === 'locked') return 'Zu viele Versuche. Bitte in ' + ((e.data && e.data.retry) || 60) + ' Sekunden nochmal probieren.';
   if (c === 'exists') return 'Dieser Name ist schon vergeben. Nimm einen anderen.';
   if (c === 'invite') return 'Der Einladungscode stimmt nicht.';
+  if (c === 'idtoken') return 'Der Server hat die Anmeldung bei Google oder Apple nicht akzeptiert. Bitte nochmal versuchen.';
+  if (c === 'rate') return 'Von diesem Netz wurden gerade zu viele Konten angelegt. Bitte später nochmal probieren.';
+  if (c === 'provider') return 'Diese Anmeldeart ist auf dem Server nicht eingerichtet.';
   if (c === 'origin') return 'Der Server erlaubt diese Webseite nicht.';
   if (c === 'big') return 'Die Liste ist zu groß für das Konto.';
   return (e && e.message) || 'Das hat nicht geklappt.';
@@ -998,7 +1001,7 @@ async function acSync(why) {
     AC.st = 'ok'; AC.msg = ''; if (changed) AC.pending = true;
   } catch (e) {
     if (e.code === 'offline') { AC.st = 'offline'; AC.msg = 'Kein Netz zum Konto-Server. Die Liste bleibt auf dem Gerät und wird später abgeglichen.'; }
-    else if (e.code === 'login') { AC.a.forget(); acStore(false); AC.st = 'out'; AC.view = 'login'; AC.msg = 'Abgemeldet: Name oder Passwort passen nicht mehr. Wurde das Passwort an einem anderen Gerät geändert? Bitte neu anmelden.'; }
+    else if (e.code === 'login') { const soc = AC.a.social; AC.a.forget(); acStore(false); AC.st = 'out'; AC.view = 'login'; AC.msg = soc ? 'Abgemeldet: Die Sitzung ist abgelaufen oder das Konto wurde gelöscht. Bitte neu anmelden.' : 'Abgemeldet: Name oder Passwort passen nicht mehr. Wurde das Passwort an einem anderen Gerät geändert? Bitte neu anmelden.'; }
     else { AC.st = 'error'; AC.msg = acErr(e); }
     if (why === 'user') toast(AC.msg);
   } finally { AC.busy = false; acUi(true); if (AC.pending && AC.a.active && AC.st === 'ok') { AC.pending = false; acSoon(); } else AC.pending = false; }
@@ -1006,22 +1009,56 @@ async function acSync(why) {
 function acSoon() { if (!AC.a.active) return; clearTimeout(AC.timer); AC.timer = setTimeout(() => acSync('auto'), 1500); if (AC.busy) AC.pending = true; }
 function acTime(t) { return t ? new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : ''; }
 function acUi(full) {
-  const on = AC.a.active, c = $('acctChip'), l = $('acctLine'), has = !!acApi();
+  const on = AC.a.active, c = $('acctChip'), l = $('acctLine'), has = !!acApi(), nm = (AC.a.name || '').length > 22 ? AC.a.name.slice(0, 21) + '…' : (AC.a.name || '');
   c.hidden = !has && !on;
   c.className = ('chip linkchip ' + (!on ? '' : AC.st === 'ok' ? 'good' : AC.st === 'offline' ? 'warn' : AC.st === 'error' ? 'bad' : '')).trim();
-  c.textContent = !on ? 'Anmelden' : AC.st === 'busy' ? AC.a.user + ' · gleicht ab …' : AC.st === 'offline' ? AC.a.user + ' · offline' : AC.st === 'error' ? AC.a.user + ' · Fehler' : AC.a.user;
+  c.textContent = !on ? 'Anmelden' : AC.st === 'busy' ? nm + ' · gleicht ab …' : AC.st === 'offline' ? nm + ' · offline' : AC.st === 'error' ? nm + ' · Fehler' : nm;
   if (!on && !has) { l.innerHTML = ''; }
   else if (!on) { l.innerHTML = '<span>Nicht angemeldet: Die Liste liegt nur auf diesem Gerät.</span> <button class="btn sm" id="acLineBtn" type="button">Anmelden</button>' + (AC.msg ? '<div class="small" style="color:var(--bad);flex-basis:100%">' + esc(AC.msg) + '</div>' : ''); const b = $('acLineBtn'); if (b) b.onclick = () => openAcDialog(); }
-  else { l.innerHTML = '<span>Angemeldet als <b>' + esc(AC.a.user) + '</b>. Die Liste wird verschlüsselt auf dem Server gesichert' + (AC.a.last ? ' (zuletzt ' + acTime(AC.a.last) + ' Uhr)' : '') + '.</span> <button class="btn sm" id="acLineBtn" type="button">Jetzt abgleichen</button>' + (AC.msg && AC.st !== 'ok' ? '<div class="small" style="color:var(--bad);flex-basis:100%">' + esc(AC.msg) + '</div>' : ''); const b = $('acLineBtn'); if (b) b.onclick = () => { acSync('user'); }; }
+  else { l.innerHTML = '<span>Angemeldet als <b>' + esc(AC.a.name) + '</b>. Die Liste wird verschlüsselt auf dem Server gesichert' + (AC.a.last ? ' (zuletzt ' + acTime(AC.a.last) + ' Uhr)' : '') + '.</span> <button class="btn sm" id="acLineBtn" type="button">Jetzt abgleichen</button>' + (AC.msg && AC.st !== 'ok' ? '<div class="small" style="color:var(--bad);flex-basis:100%">' + esc(AC.msg) + '</div>' : ''); const b = $('acLineBtn'); if (b) b.onclick = () => { acSync('user'); }; }
   if (AC.dlg) { if (full && AC.shown !== (on ? 'in' : 'out')) renderAcDialog(); else { const s = AC.dlg.box.querySelector('#acStat'); if (s) s.textContent = acStatText(); } }
 }
 function acStatText() { return AC.st === 'busy' ? 'Gleicht ab …' : AC.st === 'offline' ? 'Offline. ' + AC.msg : AC.st === 'error' ? AC.msg : AC.a.last ? 'Zuletzt abgeglichen um ' + acTime(AC.a.last) + ' Uhr.' : 'Verbunden.'; }
 const AC_WARN = '<div class="verdict warn" style="margin:8px 0"><div><b>Passwort gut aufschreiben</b><span>Die Daten werden im Browser verschlüsselt. Der Server kann sie nicht lesen, und es gibt kein „Passwort vergessen“. Geht das Passwort verloren, sind die Daten im Konto nicht mehr lesbar.</span></div></div>';
+function acSocHtml() {
+  const p = (AC.info && AC.info.providers) || {}; if (!p.google && !p.apple) return '';
+  return '<div id="acSoc"><p class="small muted" style="margin:0 0 6px">Schnell anmelden, ohne Passwort. Das Konto entsteht beim ersten Mal von selbst.</p>'
+    + '<label class="toggle small" style="min-height:36px"><input type="checkbox" id="acSocAck"> Ich habe verstanden: Bei Google oder Apple kann der Server meine Liste lesen. Bei Name und Passwort nicht.</label>'
+    + '<div id="acSocBtns" hidden><div style="display:flex;flex-direction:column;gap:8px;align-items:flex-start;margin:6px 0">' + (p.google ? '<div id="acGoogle" style="min-height:44px"></div>' : '')
+    + (p.apple ? '<div id="appleid-signin" class="signin-button" data-color="black" data-border="true" data-type="sign in" data-width="260" data-height="44" style="min-height:44px;width:260px"></div>' : '') + '</div></div>'
+    + '<div class="small muted" style="text-align:center;margin:8px 0">oder mit Name und Passwort</div></div>';
+}
+const acLoad = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.async = true; s.onload = ok; s.onerror = () => no(new Error('Das Anmelde-Skript von Google oder Apple konnte nicht geladen werden. Netz oder Werbeblocker prüfen.')); document.head.appendChild(s); });
+const acNonce = () => { const u = crypto.getRandomValues(new Uint8Array(18)); let s = ''; u.forEach(x => { s += String.fromCharCode(x); }); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+async function acOidc(prov, token, nonce) {
+  const box = AC.dlg && AC.dlg.box, msg = t => { const m = box && box.querySelector('#acMsg'); if (m) { m.textContent = t || ''; m.style.color = t ? 'var(--bad)' : ''; } };
+  const k = box && box.querySelector('#acKeep'); if (k) cfg.acctKeep = k.checked; AC.a.api = acApi(); msg('Anmelden …');
+  try { await AC.a.loginOidc(prov, token, nonce); persist(); acStore(true); AC.st = 'ok'; AC.msg = ''; AC.view = 'login'; acUi(true); await acSync('user'); toast('Angemeldet.'); }
+  catch (e) { msg(acErr(e)); }
+}
+async function acSocInit(box) {
+  const p = (AC.info && AC.info.providers) || {}, msg = t => { const m = box.querySelector('#acMsg'); if (m) { m.textContent = t || ''; m.style.color = t ? 'var(--bad)' : ''; } };
+  try {
+    if (p.google) {
+      if (!AC.gDone) { await acLoad('https://accounts.google.com/gsi/client'); AC.gNonce = acNonce(); google.accounts.id.initialize({ client_id: p.google, nonce: AC.gNonce, callback: r => acOidc('google', r && r.credential, AC.gNonce), ux_mode: 'popup', auto_select: false }); AC.gDone = true; }
+      const g = box.querySelector('#acGoogle'); if (g && !g.firstChild) google.accounts.id.renderButton(g, { type: 'standard', theme: 'outline', size: 'large', text: 'signin_with', shape: 'rectangular', logo_alignment: 'left', locale: 'de', width: 260 });
+    }
+    if (p.apple) {
+      if (!AC.aDone) {
+        await acLoad('https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/de_DE/appleid.auth.js'); AC.aNonce = acNonce();
+        document.addEventListener('AppleIDSignInOnSuccess', ev => { const t = ev.detail && ev.detail.authorization && ev.detail.authorization.id_token; if (t) acOidc('apple', t, AC.aNonce); });
+        document.addEventListener('AppleIDSignInOnFailure', ev => { const er = ev.detail && ev.detail.error; if (er && er !== 'popup_closed_by_user') { const m = AC.dlg && AC.dlg.box.querySelector('#acMsg'); if (m) { m.textContent = 'Die Anmeldung bei Apple hat nicht geklappt (' + er + ').'; m.style.color = 'var(--bad)'; } } });
+        AppleID.auth.init({ clientId: p.apple, scope: 'email', redirectURI: location.origin + location.pathname, state: 'zw', nonce: AC.aNonce, usePopup: true }); AC.aDone = true;
+      }
+      if (AppleID.auth.renderButton) AppleID.auth.renderButton();
+    }
+  } catch (e) { msg(e && e.message); }
+}
 function acHtml() {
   if (IN_CLAUDE) return '<h3>Konto</h3><p class="small">In der Vorschau in Claude ist der Login gesperrt. Öffne die App auf ihrer eigenen Webseite:</p><p><a id="acArtLink" target="_blank" rel="noopener"></a></p><div class="row" style="justify-content:flex-end"><button class="btn" id="acClose" type="button">Schließen</button></div>';
   if (AC.a.active) {
-    return '<h3>Konto</h3><p class="small" style="margin:0 0 6px">Angemeldet als <b>' + esc(AC.a.user) + '</b></p><p class="small muted" id="acStat" style="margin:0 0 10px">' + esc(acStatText()) + '</p>'
-      + '<p class="small muted">Die Liste liegt verschlüsselt auf dem Server und ist auf jedem Gerät da, auf dem du dich anmeldest. Der Server sieht keine Namen und keine Weiten.</p>'
+    return '<h3>Konto</h3><p class="small" style="margin:0 0 6px">Angemeldet' + (AC.a.social ? ' mit ' + (AC.a.prov === 'apple' ? 'Apple' : 'Google') : '') + ' als <b>' + esc(AC.a.name) + '</b></p><p class="small muted" id="acStat" style="margin:0 0 10px">' + esc(acStatText()) + '</p>'
+      + (AC.a.social ? '<p class="small muted">Die Liste liegt auf dem Server und ist auf jedem Gerät da, auf dem du dich anmeldest. Der Server legt sie verschlüsselt ab, kann sie aber selbst lesen. Mit Schülernamen ist ein Konto mit Name und Passwort sicherer.</p>' : '<p class="small muted">Die Liste liegt verschlüsselt auf dem Server und ist auf jedem Gerät da, auf dem du dich anmeldest. Der Server sieht keine Namen und keine Weiten.</p>')
       + '<div class="row stretch" style="margin:8px 0"><button class="btn primary" id="acSync" type="button">Jetzt abgleichen</button><button class="btn" id="acOut" type="button">Abmelden</button></div>'
       + '<label class="toggle small" style="min-height:36px"><input type="checkbox" id="acWipe"> Beim Abmelden die Liste auf diesem Gerät löschen</label>'
       + '<details style="margin-top:10px"><summary>Passwort ändern</summary><form id="acPwForm" autocomplete="off"><div class="field"><label for="acOld">Jetziges Passwort</label><input id="acOld" type="password" autocomplete="current-password"></div><div class="field" style="margin-top:6px"><label for="acNew">Neues Passwort (mindestens 8 Zeichen)</label><input id="acNew" type="password" autocomplete="new-password"></div><div class="row" style="margin-top:8px"><button class="btn" type="submit" id="acPwGo">Passwort ändern</button></div></form></details>'
@@ -1029,7 +1066,7 @@ function acHtml() {
       + '<p class="small" id="acMsg" role="status" style="margin:10px 0 0"></p><div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn ghost" id="acClose" type="button">Schließen</button></div>';
   }
   const reg = AC.view === 'register', need = reg && AC.info && AC.info.invite;
-  return '<h3>Konto</h3><div class="row" style="margin:0 0 10px"><button class="btn sm' + (reg ? '' : ' primary') + '" id="acTabIn" type="button">Anmelden</button><button class="btn sm' + (reg ? ' primary' : '') + '" id="acTabReg" type="button">Neues Konto</button></div>'
+  return '<h3>Konto</h3>' + acSocHtml() + '<div class="row" style="margin:0 0 10px"><button class="btn sm' + (reg ? '' : ' primary') + '" id="acTabIn" type="button">Anmelden</button><button class="btn sm' + (reg ? ' primary' : '') + '" id="acTabReg" type="button">Neues Konto</button></div>'
     + '<p class="small muted" style="margin:0 0 8px">' + (reg ? 'Ein Konto speichert deine Sprungliste sicher auf einem Server, damit sie auf jedem Gerät da ist.' : 'Melde dich an, um deine gespeicherte Liste zu laden.') + '</p>'
     + '<form id="acForm" autocomplete="on"><div class="field"><label for="acName">Name</label><input id="acName" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="z. B. mueller-sport"></div>'
     + '<div class="field" style="margin-top:6px"><label for="acPw">Passwort' + (reg ? ' (mindestens 8 Zeichen)' : '') + '</label><input id="acPw" name="password" type="password" autocomplete="' + (reg ? 'new-password' : 'current-password') + '"></div>'
@@ -1048,14 +1085,16 @@ function renderAcDialog() {
   if (AC.a.active) {
     q('acSync').onclick = () => acSync('user');
     q('acOut').onclick = () => { const wipe = q('acWipe').checked; AC.a.forget(); acStore(false); clearTimeout(AC.timer); AC.st = 'out'; AC.msg = ''; if (wipe) { cfg.jumps = []; cfg.dead = []; persist(); updateCount(); renderJumps(); } AC.view = 'login'; acUi(true); toast(wipe ? 'Abgemeldet. Die Liste auf diesem Gerät ist gelöscht.' : 'Abgemeldet. Die Liste bleibt auf diesem Gerät.'); };
-    q('acPwForm').onsubmit = async ev => { ev.preventDefault(); const old = q('acOld').value, nw = q('acNew').value; q('acPwGo').disabled = true; msg('Schlüssel wird berechnet …');
+    if (AC.a.social) { const pf = q('acPwForm'); if (pf && pf.closest('details')) pf.closest('details').remove(); const dp = q('acDelPw'); if (dp && dp.closest('.field')) dp.closest('.field').outerHTML = '<label class="toggle small" style="min-height:36px"><input type="checkbox" id="acDelOk"> Ja, wirklich löschen</label>'; }
+    if (q('acPwForm')) q('acPwForm').onsubmit = async ev => { ev.preventDefault(); const old = q('acOld').value, nw = q('acNew').value; q('acPwGo').disabled = true; msg('Schlüssel wird berechnet …');
       try { const d = await ZW.acctDerive(AC.a.user, old); if (d.auth !== AC.a.auth) throw Object.assign(new Error('Das jetzige Passwort stimmt nicht.'), { code: 'x' }); await acSync('user'); await AC.a.changePassword(nw); acStore(true); msg('Passwort geändert. Auf anderen Geräten musst du dich neu anmelden.'); q('acOld').value = q('acNew').value = ''; }
       catch (e) { msg(acErr(e), true); } finally { q('acPwGo').disabled = false; } };
-    q('acDelForm').onsubmit = async ev => { ev.preventDefault(); q('acDelGo').disabled = true; msg('Prüfe Passwort …');
-      try { const d = await ZW.acctDerive(AC.a.user, q('acDelPw').value); if (d.auth !== AC.a.auth) throw Object.assign(new Error('Das Passwort stimmt nicht.'), { code: 'x' }); await AC.a.remove(); acStore(false); AC.st = 'out'; AC.view = 'login'; acUi(true); toast('Konto gelöscht.'); }
+    q('acDelForm').onsubmit = async ev => { ev.preventDefault(); q('acDelGo').disabled = true; msg(AC.a.social ? 'Lösche …' : 'Prüfe Passwort …');
+      try { if (AC.a.social) { if (!q('acDelOk').checked) throw Object.assign(new Error('Bitte den Haken setzen.'), { code: 'x' }); } else { const d = await ZW.acctDerive(AC.a.user, q('acDelPw').value); if (d.auth !== AC.a.auth) throw Object.assign(new Error('Das Passwort stimmt nicht.'), { code: 'x' }); } await AC.a.remove(); acStore(false); AC.st = 'out'; AC.view = 'login'; acUi(true); toast('Konto gelöscht.'); }
       catch (e) { msg(acErr(e), true); q('acDelGo').disabled = false; } };
     return;
   }
+  { const ack = q('acSocAck'); if (ack) ack.onchange = () => { q('acSocBtns').hidden = !ack.checked; if (ack.checked) acSocInit(box); }; }
   q('acTabIn').onclick = () => { AC.view = 'login'; renderAcDialog(); };
   q('acTabReg').onclick = () => { AC.view = 'register'; renderAcDialog(); acInfo(); };
   q('acForm').onsubmit = async ev => {
@@ -1070,7 +1109,7 @@ function renderAcDialog() {
   };
   setTimeout(() => { try { q('acName').focus(); } catch (e) { /* */ } }, 50);
 }
-async function acInfo() { const api = acApi(); if (!api || AC.infoFor === api) return; try { AC.a.api = api; AC.info = await AC.a.info(); AC.infoFor = api; if (AC.dlg && !AC.a.active && AC.view === 'register') { const keep = { n: ($('acName') || {}).value, p: ($('acPw') || {}).value }; renderAcDialog(); if ($('acName')) { $('acName').value = keep.n || ''; $('acPw').value = keep.p || ''; } } } catch (e) { /* wird beim Anmelden gemeldet */ } }
+async function acInfo() { const api = acApi(); if (!api || AC.infoFor === api) return; try { AC.a.api = api; AC.info = await AC.a.info(); AC.infoFor = api; if (AC.dlg && !AC.a.active && (AC.view === 'register' || Object.keys((AC.info && AC.info.providers) || {}).length)) { const keep = { n: ($('acName') || {}).value, p: ($('acPw') || {}).value }; renderAcDialog(); if ($('acName')) { $('acName').value = keep.n || ''; $('acPw').value = keep.p || ''; } } } catch (e) { /* wird beim Anmelden gemeldet */ } }
 function openAcDialog() {
   const root = $('modalRoot'); root.innerHTML = '';
   const m = document.createElement('div'), box = document.createElement('div'); m.className = 'modal';
